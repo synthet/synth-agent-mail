@@ -1,5 +1,5 @@
 /**
- * Agent Mailbox tab icon: Synth-family envelope mark (image-scoring-ui icons/projects/synthet-agent-mailbox),
+ * Agent Mailbox tab icon: Synth-family envelope mark (synthet/synth-brand icons/projects/synthet-agent-mailbox),
  * rendered by icons/render_icons.py. favicon.svg is the 32 px master; favicon.ico carries 16/32/48.
  */
 export const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
