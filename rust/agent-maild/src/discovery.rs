@@ -65,6 +65,17 @@ fn join(socket: &UdpSocket, group: Ipv4Addr, interfaces: &[Ipv4Addr]) -> usize {
         .count()
 }
 
+/// Joins on every interface, or on the OS default when no interface accepts the join.
+fn join_any(socket: &UdpSocket, discovery: &Discovery) -> io::Result<()> {
+    if join(socket, discovery.group, &interfaces(discovery.interface)) > 0 {
+        return Ok(());
+    }
+    socket.join_multicast_v4(
+        discovery.group,
+        discovery.interface.unwrap_or(Ipv4Addr::UNSPECIFIED),
+    )
+}
+
 /// Binds the responder and answers queries until the returned task is aborted.
 pub fn respond(
     identity: Arc<Identity>,
@@ -79,12 +90,19 @@ pub fn respond(
     // both sides set it, as TS does.
     socket.set_multicast_loop_v4(true)?;
     let socket = UdpSocket::from_std(socket.into())?;
-    if join(&socket, discovery.group, &interfaces(discovery.interface)) == 0 {
-        socket.join_multicast_v4(
-            discovery.group,
-            discovery.interface.unwrap_or(Ipv4Addr::UNSPECIFIED),
-        )?;
-    }
+    // At logon no interface may have an address yet, so the join can fail (os error 10065 was seen
+    // then, #88).
+    // That must not stop the mailer: the rejoin tick keeps trying.
+    let mut joined = match join_any(&socket, &discovery) {
+        Ok(()) => true,
+        Err(error) => {
+            crate::log!(
+                "agent-maild: LAN discovery not joined yet, retrying every {} s: {error}",
+                REJOIN.as_secs()
+            );
+            false
+        }
+    };
     Ok(tokio::spawn(async move {
         let mut rejoin = tokio::time::interval(REJOIN);
         rejoin.tick().await;
@@ -93,7 +111,14 @@ pub fn respond(
         let mut replies = 0u32;
         loop {
             tokio::select! {
-                _ = rejoin.tick() => { join(&socket, discovery.group, &interfaces(discovery.interface)); }
+                _ = rejoin.tick() => {
+                    if joined {
+                        join(&socket, discovery.group, &interfaces(discovery.interface));
+                    } else if join_any(&socket, &discovery).is_ok() {
+                        joined = true;
+                        crate::log!("agent-maild: LAN discovery joined");
+                    }
+                }
                 received = socket.recv_from(&mut buffer) => {
                     let Ok((len, remote)) = received else { continue };
                     if len > MAX_QUERY_BYTES {
