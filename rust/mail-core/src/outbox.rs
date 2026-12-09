@@ -558,8 +558,8 @@ impl Store {
         rows.map(|row| parse_stored(&row.map_err(db)?)).collect()
     }
 
-    /// Queued messages with their attempts and last error, newest first, for the dashboard.
-    /// Recent outbox rows with their attempts, last error and state (`queued` or `expired`).
+    /// Recent outbox rows, newest first, for the dashboard: each with its attempts, last error and
+    /// state (`queued` or `expired`).
     #[allow(clippy::type_complexity)]
     pub fn outbox_rows(&self, limit: usize) -> Result<Vec<(Message, u32, Option<String>, String)>> {
         let mut statement = self

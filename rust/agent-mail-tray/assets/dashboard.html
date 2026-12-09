@@ -508,7 +508,9 @@
     $('version').textContent = v ? 'v' + v.app + (v.commit ? ' · ' + v.commit : '') : '';
     $('version').title = v && v.built ? 'Built ' + new Date(v.built).toLocaleString() : '';
     var receivedN = (d.recent || []).length;
-    $('headline').textContent = d.agent.id + (receivedN ? ' · ' + receivedN + (peer ? ' messages' : ' received') : '') + (d.outbox && d.outbox.length ? ' · ' + d.outbox.length + ' waiting' : '');
+    // An expired row is listed under Waiting with its reason, but it's no longer waiting to send.
+    var waitingN = (d.outbox || []).filter(function (o) { return o.status !== 'expired'; }).length;
+    $('headline').textContent = d.agent.id + (receivedN ? ' · ' + receivedN + (peer ? ' messages' : ' received') : '') + (waitingN ? ' · ' + waitingN + ' waiting' : '');
     syncLive(false);
 
     var err = $('err');
@@ -538,7 +540,7 @@
     });
 
     $('count-received').textContent = String(receivedN);
-    $('count-waiting').textContent = String((d.outbox || []).length);
+    $('count-waiting').textContent = String(waitingN);
     var recent = $('received');
     if (!d.recent.length) emptyState(recent, peer ? 'No messages on this PC yet.' : 'No messages received on this PC yet.');
     else {
