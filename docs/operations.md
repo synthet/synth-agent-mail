@@ -1,5 +1,11 @@
 # Mailbox operations
 
+**The TypeScript stack is frozen and deprecated; Rust is primary.** The TypeScript peer, tray and MCP
+server take no new pairings and no new features, and each PC retires them at its
+[Rust cutover](#rust-cutover-per-pc), after T-7 and T-10. The sections before that one describe the
+TypeScript stack for PCs that haven't cut over yet. The owner decision is recorded in
+[ADR 0005](architecture/0005-rust-mailer-tray-headless.md#owner-decision-2026-11-18).
+
 ## One daemon per computer
 
 ```powershell
