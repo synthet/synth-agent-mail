@@ -108,6 +108,12 @@ impl Outbox {
         let (contact, endpoints) = self.endpoints_for(&row.recipient).await?;
         let fp = contact.fingerprint.clone();
         if endpoints.is_empty() {
+            // A held task must still expire when the peer has no address at all.
+            let held_task = row.message.signature.is_empty()
+                && row.message.intent == Some(mail_core::envelope::Intent::Task);
+            if held_task && self.expire_held_task(&row, &fp).await? {
+                return Err("task_expired".into());
+            }
             return Err("Peer offline or undiscoverable; message remains queued".into());
         }
 
@@ -124,22 +130,7 @@ impl Outbox {
             // A task can't be downgraded into a plain message (ADR 0006 decision 1).
             if message.intent == Some(mail_core::envelope::Intent::Task) && accept < Envelope::V1_3
             {
-                // Held too long: stop retrying so a peer that upgrades much later doesn't get a stale task.
-                if mail_core::outbox::task_hold_expired(message.created_at, now_ms()) {
-                    // Only a cached capability answer means the peer was reached and said < 1.3.
-                    let answered = self
-                        .capabilities
-                        .lock()
-                        .expect("capability cache")
-                        .get(&fp)
-                        .is_some_and(|(at, _)| at.elapsed() < CAPABILITY_TTL);
-                    let reason = if answered {
-                        "task_expired: the peer never accepted agent-mail/1.3"
-                    } else {
-                        "task_expired: the peer stayed unreachable"
-                    };
-                    let id = row.id.clone();
-                    self.store(move |store| store.expire(&id, reason)).await?;
+                if self.expire_held_task(&row, &fp).await? {
                     return Err("task_expired".into());
                 }
                 return Err(
@@ -199,6 +190,29 @@ impl Outbox {
             }
         }
         Err(failure)
+    }
+
+    /// Stops retrying a task held past the limit, so a peer that upgrades or reappears much later
+    /// doesn't get a stale task. Returns whether it expired the row.
+    async fn expire_held_task(&self, row: &OutboxRow, fp: &str) -> Result<bool, BoxError> {
+        if !mail_core::outbox::task_hold_expired(row.message.created_at, now_ms()) {
+            return Ok(false);
+        }
+        // Only a cached capability answer means the peer was reached and said < 1.3.
+        let answered = self
+            .capabilities
+            .lock()
+            .expect("capability cache")
+            .get(fp)
+            .is_some_and(|(at, _)| at.elapsed() < CAPABILITY_TTL);
+        let reason = if answered {
+            "task_expired: the peer never accepted agent-mail/1.3"
+        } else {
+            "task_expired: the peer stayed unreachable"
+        };
+        let id = row.id.clone();
+        self.store(move |store| store.expire(&id, reason)).await?;
+        Ok(true)
     }
 
     /// The pinned contact and the endpoints to try for it: its saved address first, then

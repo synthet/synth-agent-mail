@@ -269,6 +269,77 @@ async fn queued_while_the_mailer_is_down_then_drained() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_for_a_peer_with_no_endpoint_still_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, nowhere) = (dir.path().join("alice"), dir.path().join("nowhere"));
+    let alice_id = cli(&alice, &["init", "--name", "alice"]).await.out;
+    let nowhere_id = cli(&nowhere, &["init", "--name", "nowhere"]).await.out;
+    let nowhere_fp = nowhere_id["fingerprint"].as_str().unwrap().to_owned();
+    let nowhere_file = public_file(dir.path(), "nowhere", &nowhere_id);
+    // Pinned without an address, and no scan has seen it: the mailer has no endpoint to try.
+    let trusted = cli(
+        &alice,
+        &[
+            "trust",
+            "--file",
+            nowhere_file.to_str().unwrap(),
+            "--fingerprint",
+            &nowhere_fp,
+        ],
+    )
+    .await;
+    assert_eq!(trusted.code, 0, "{}", trusted.err);
+
+    let old = mail_core::envelope::Message {
+        id: "00000000-0000-4000-8000-00000000e0f0".into(),
+        conversation_id: "00000000-0000-4000-8000-00000000e0f1".into(),
+        sender: alice_id["fingerprint"].as_str().unwrap().to_owned(),
+        recipient: nowhere_fp,
+        text: "a task nobody can reach".into(),
+        created_at: mail_core::store::now_ms() - mail_core::outbox::TASK_HOLD_LIMIT_MS - 60_000,
+        origin: mail_core::send::local_origin(),
+        agent: None,
+        to_session: None,
+        hop: None,
+        auto_reply: None,
+        in_reply_to: None,
+        project: None,
+        checkout: None,
+        intent: Some(mail_core::envelope::Intent::Task),
+        signature: String::new(),
+    };
+    mail_core::store::Store::open(&alice)
+        .unwrap()
+        .queue(&old, true)
+        .unwrap();
+
+    let _alice_mailer = mailer(&alice, true).await;
+    let home = alice.clone();
+    wait_for(move || {
+        matches!(
+            mail_core::store::Store::open(&home)
+                .unwrap()
+                .delivery("00000000-0000-4000-8000-00000000e0f0")
+                .unwrap(),
+            Some(mail_core::outbox::Delivery::Expired { .. })
+        )
+    })
+    .await;
+    let state = mail_core::store::Store::open(&alice)
+        .unwrap()
+        .delivery("00000000-0000-4000-8000-00000000e0f0")
+        .unwrap()
+        .unwrap();
+    assert!(
+        serde_json::to_string(&state)
+            .unwrap()
+            .contains("task_expired: the peer stayed unreachable"),
+        "{state:?}"
+    );
+    assert_eq!(cli(&alice, &["status"]).await.out["pending"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn policy_refuses_before_anything_is_queued() {
     let p = pair().await;
     let token = format!("gh{}_{}", "p", "a".repeat(36));

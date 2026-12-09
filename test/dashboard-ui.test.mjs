@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import vm from "node:vm";
+import { readFileSync } from "node:fs";
 import { dashboardHtml } from "../dist/dashboard.js";
 
 /** Just enough DOM to run the dashboard script: elements, children, text, class names, events. */
@@ -17,7 +18,7 @@ class FakeElement {
   findAll(tag) { return this.children.flatMap((c) => [...(c.tagName === tag ? [c] : []), ...c.findAll(tag)]); }
 }
 
-function runDashboard() {
+function runDashboard(html = dashboardHtml) {
   const ids = new Map();
   const document = {
     getElementById: (id) => { if (!ids.has(id)) ids.set(id, new FakeElement("div")); return ids.get(id); },
@@ -29,11 +30,12 @@ function runDashboard() {
   let payload = null;
   const fetch = async () => ({ ok: true, json: async () => payload });
   const context = { document, fetch, setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {}, Object, String, Date, Error };
-  const script = /<script>([\s\S]*)<\/script>/.exec(dashboardHtml)[1];
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
   return {
     start(data) { payload = data; vm.runInNewContext(script, context); },
     async refresh(data) { payload = data; tick(); await new Promise((resolve) => setTimeout(resolve, 0)); },
     details: () => ids.get("received").findAll("details"),
+    text: (id) => ids.get(id)?.textContent,
   };
 }
 
@@ -68,4 +70,20 @@ test("auto-refresh keeps an expanded message open, and a collapsed one closed", 
   reopened.open = false; reopened.dispatch("toggle");
   await ui.refresh(first);
   assert.deepEqual(ui.details().map((d) => d.open), [false, false], "a card the user collapsed stays collapsed");
+});
+
+test("the Rust tray page doesn't count expired outbox rows as waiting", async () => {
+  const rustHtml = readFileSync(new URL("../rust/agent-mail-tray/assets/dashboard.html", import.meta.url), "utf8");
+  const ui = runDashboard(rustHtml);
+  const row = (status, i) => ({ recipient: "ZEPHYR", created_at: `2026-12-09T01:0${i}:00.000Z`, type: "task", status, attempts: 3, last_error: status === "expired" ? "task_expired: the peer stayed unreachable" : null });
+  const data = { ...snapshot([]), outbox: [row("queued", 0), row("expired", 1), row("expired", 2)] };
+  ui.start(data);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(ui.text("count-waiting"), "1", "only the queued row is waiting");
+  assert.match(ui.text("headline"), / · 1 waiting$/);
+  assert.equal(ui.details().length, 0);
+
+  await ui.refresh({ ...data, outbox: [row("expired", 1)] });
+  assert.equal(ui.text("count-waiting"), "0");
+  assert.doesNotMatch(ui.text("headline"), /waiting/, "an outbox with only expired rows has nothing waiting");
 });
