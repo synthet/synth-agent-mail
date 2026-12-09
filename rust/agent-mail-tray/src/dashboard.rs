@@ -257,7 +257,7 @@ fn dispatch_state(home: &Path) -> (Option<bool>, Option<String>) {
 pub use mail_core::js::iso;
 
 fn version() -> Value {
-    json!({ "app": env!("CARGO_PKG_VERSION"), "commit": null, "built": null })
+    json!({ "app": env!("CARGO_PKG_VERSION"), "commit": mail_core::build_info::BUILD, "built": null })
 }
 
 fn failed_snapshot(message: &str) -> Value {

@@ -23,10 +23,14 @@ use mail_core::store::{now_ms, Store};
 use mail_core::{ipc, js};
 use serde_json::{json, Value};
 
+/// `--version`: the package version and the commit it was built from.
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| mail_core::build_info::version(env!("CARGO_PKG_VERSION")));
+
 #[derive(Parser)]
 #[command(
     name = "agent-mail",
-    version,
+    version = VERSION.as_str(),
     about = "Direct encrypted peer messaging through the local agent-maild mailer"
 )]
 struct Cli {

@@ -96,7 +96,8 @@ async fn handle(request: Request<Incoming>, receiver: Arc<Receiver>) -> Result<R
         (Method::GET, "/identity", Some(query)) => identity(&receiver, &query),
         (Method::GET, "/capabilities", None) => reply(
             StatusCode::OK,
-            serde_json::json!({ "envelope": ENVELOPE_VERSIONS }).to_string(),
+            serde_json::json!({ "envelope": ENVELOPE_VERSIONS, "build": mail_core::build_info::BUILD })
+                .to_string(),
             true,
         ),
         (Method::POST, "/message", None) => message(request, receiver).await,
