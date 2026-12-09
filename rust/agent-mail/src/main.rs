@@ -678,7 +678,15 @@ fn run(home: &Path, command: Command) -> Result<ExitCode, Failure> {
         }
         Command::Policy {
             action: PolicyAction::Check,
-        } => print(&json!({ "ok": true, "policy": Policy::load(home)? })),
+        } => {
+            let policy = Policy::load(home)?;
+            let warnings = policy.warnings();
+            let mut out = json!({ "ok": true, "policy": policy });
+            if !warnings.is_empty() {
+                out["warnings"] = json!(warnings);
+            }
+            print(&out)
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

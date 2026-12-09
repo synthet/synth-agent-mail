@@ -933,3 +933,29 @@ async fn another_harness_started_from_a_claude_shell_sends_no_claude_session_id(
     assert_eq!(message["agent"]["harness"], "codex");
     assert!(message["agent"].get("session_id").is_none(), "{message}");
 }
+
+#[test]
+fn policy_check_warns_when_live_has_no_checkout_roots() {
+    let home = TempDir::new().unwrap();
+    assert_eq!(
+        cli_sync(home.path(), &["policy", "init"]).out["created"],
+        true
+    );
+    let quiet = cli_sync(home.path(), &["policy", "check"]);
+    assert_eq!(quiet.out["ok"], true, "{}", quiet.err);
+    assert!(quiet.out.get("warnings").is_none(), "{}", quiet.out);
+    let path = home.path().join("policy.json");
+    let mut policy: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    policy["dispatch"]["live"] = json!({ "enabled": true });
+    std::fs::write(&path, policy.to_string()).unwrap();
+    let warned = cli_sync(home.path(), &["policy", "check"]);
+    assert_eq!(warned.code, 0, "{}", warned.err);
+    assert_eq!(warned.out["ok"], true);
+    assert!(
+        warned.out["warnings"][0]
+            .as_str()
+            .is_some_and(|warning| warning.contains("checkout_roots")),
+        "{}",
+        warned.out
+    );
+}
