@@ -26,8 +26,10 @@ process.stdin.on("end", () => {
     run_id: process.env.AGENT_MAIL_RUN_ID, tags: (prompt.match(/<\/untrusted-remote-message>/g) || []).length,
   }) + "\n");
   if (!prompt.includes("STDOUT-ONLY")) fs.writeFileSync(process.env.AGENT_MAIL_REPLY_FILE, "answer from reply.md\n");
-  const result = prompt.includes("EMPTY-STDOUT") ? "" : "answer from stdout";
-  console.log(JSON.stringify({ type: "result", is_error: false, result, total_cost_usd: 0.0123 }));
+  const reply = prompt.includes("EMPTY-STDOUT") ? "" : "answer from stdout";
+  const out = { type: "result", is_error: false, result: JSON.stringify({ reply }), total_cost_usd: 0.0123 };
+  if (reply) out.structured_output = { reply };
+  console.log(JSON.stringify(out));
 });
 "#;
 

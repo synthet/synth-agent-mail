@@ -60,7 +60,7 @@ The pieces:
   - Every tier gets generated deny rules for reading or editing the agent-mail home (`identity.json`, `policy.json`, `mail.db`).
 
   Remote text never sets the folder, tier, runner, model or recipient.
-- **AC-14.** A run's reply is taken from the first of these that exists: (a) a run-bound reply call, (b) a non-empty `reply.md`, (c) the final stdout `result`. It is sent with `auto_reply=true`, `hop+1`, and `in_reply_to` derived from the stored message.
+- **AC-14.** A run's reply is taken from the first of these that exists: (a) a run-bound reply call, (b) a non-empty `reply.md`, (c) the run's `structured_output.reply` (`--json-schema`; free text without it is never sent, #61). It is sent with `auto_reply=true`, `hop+1`, and `in_reply_to` derived from the stored message.
 - **AC-15.** WHEN `agent-mail reply` or MCP `reply_to_message` runs in run mode THEN it checks `AGENT_MAIL_RUN_TOKEN` against the run row and derives the recipient and thread from the stored message. A wrong token or a second reply is refused.
 - **AC-16.** Runners are tried in `dispatch.runners` order, falling back on `not_installed`, `auth_required` and `rate_limited`. A timeout kills the whole process tree. Swarm results count only when `outcome == "ok"`.
 - **AC-17.** At reply tier, the headless agent can list same-PC sessions and publish to them through `mail.db`. Wakes carry only a metadata notice. A live interactive session is never resumed.

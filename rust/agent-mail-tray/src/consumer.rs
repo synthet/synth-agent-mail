@@ -430,7 +430,7 @@ fn run_and_reply(
     let label = store
         .contact(&message.sender)?
         .map(|contact| contact.identity.name);
-    let prompt = run_prompt(message, label.as_deref(), &reply_file, tier);
+    let prompt = run_prompt(message, label.as_deref(), tier);
     std::fs::write(run_dir.join("request.md"), &prompt)?;
     store.start_run(&Run {
         run_id: run_id.clone(),
@@ -473,7 +473,7 @@ fn run_and_reply(
     });
     // Close the run-bound window first, so a late reply_to_message can't make a second reply.
     store.close_run(&run_id)?;
-    // AC-14: a run-bound reply (T-7) wins, then reply.md, then the final stdout message.
+    // AC-14: a run-bound reply (T-7) wins, then reply.md, then the run's structured `reply`.
     if store.run_reply(&run_id)?.is_some() {
         store.finish_run(&run_id, "done", &result.outcome, result.cost_usd, None)?;
         return Ok((
