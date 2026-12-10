@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    # Windows only: the tray and scheduled-task code is Windows-specific, and on Linux clippy
+    # flags code that is only used under cfg(windows).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - run: npm ci
+      # Builds dist/ with tsc, then runs the node tests. Several Rust tests run the TS stack
+      # from dist/ and node_modules, so this step must come before cargo test.
+      - run: npm test
+      - run: cargo fmt --all --check
+        working-directory: rust
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        working-directory: rust
+      - run: cargo test --locked --workspace --no-fail-fast
+        working-directory: rust
+      - name: Rust and TS test vectors agree
+        shell: bash
+        run: |
+          cargo run -q --locked --manifest-path rust/Cargo.toml -p mail-core --example emit-vectors -- test/vectors/agent-mail-v1.json rust-out.json
+          node test/gen-vectors.mjs --verify rust-out.json
