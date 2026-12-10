@@ -194,7 +194,11 @@ pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
         .to_owned();
     if is_error || code != Some(0) {
         let haystack = format!("{text}\n{stderr}").to_ascii_lowercase();
-        let outcome = if haystack.contains("rate limit") || haystack.contains("rate_limit") {
+        // A CLI too old for --json-schema refuses the flag up front: the capability is missing,
+        // so it falls back like a missing command (AC-16, af-7e30j).
+        let outcome = if haystack.contains("unknown option") && haystack.contains("--json-schema") {
+            "not_installed"
+        } else if haystack.contains("rate limit") || haystack.contains("rate_limit") {
             "rate_limited"
         } else if haystack.contains("log in")
             || haystack.contains("login")
@@ -465,6 +469,25 @@ mod tests {
             "rate_limited"
         );
         assert_eq!(classify(Some(2), "garbage", "boom").outcome, "error");
+    }
+
+    #[test]
+    fn a_cli_without_json_schema_is_not_installed() {
+        // An older Claude CLI rejects the flag before it runs anything (af-7e30j). That is a
+        // missing capability, so it falls back like a missing command, not a failed run.
+        assert_eq!(
+            classify(Some(1), "", "error: unknown option '--json-schema'\n"),
+            RunResult {
+                outcome: "not_installed".into(),
+                stdout_reply: None,
+                cost_usd: None
+            }
+        );
+        // Another unknown option is still a plain error.
+        assert_eq!(
+            classify(Some(1), "", "error: unknown option '--bogus'").outcome,
+            "error"
+        );
     }
 
     #[test]
