@@ -48,7 +48,7 @@ impl std::fmt::Debug for RunRequest {
 pub struct RunResult {
     /// `ok`, `not_installed`, `auth_required`, `rate_limited`, `timeout`, `empty_output` or `error`.
     pub outcome: String,
-    /// The final message from stdout, when the run ended normally.
+    /// `structured_output.reply` from the run's JSON result, when the run ended normally.
     pub stdout_reply: Option<String>,
     pub cost_usd: Option<f64>,
 }
@@ -161,8 +161,8 @@ fn failed(outcome: &str) -> RunResult {
 }
 
 /// Reads Claude's `--output-format json` result and names the outcome. The reply is
-/// `structured_output.reply`; a run that ends without it (Claude declined, or the output never
-/// validated) is `empty_output`, never its free text.
+/// `structured_output.reply`. A clean run that ends without it (for example Claude declined) is
+/// `empty_output`; its free text is never sent. A run the CLI reports as an error stays an error.
 pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
     let result: Option<Value> = stdout
         .lines()
