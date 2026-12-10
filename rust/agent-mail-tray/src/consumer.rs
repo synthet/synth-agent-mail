@@ -430,7 +430,7 @@ fn run_and_reply(
     let label = store
         .contact(&message.sender)?
         .map(|contact| contact.identity.name);
-    let prompt = run_prompt(message, label.as_deref(), &reply_file, tier);
+    let prompt = run_prompt(message, label.as_deref(), tier);
     std::fs::write(run_dir.join("request.md"), &prompt)?;
     store.start_run(&Run {
         run_id: run_id.clone(),

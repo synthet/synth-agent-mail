@@ -66,6 +66,9 @@ pub struct ClaudeRunner {
 
 const READ_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 const MAX_OUTPUT: usize = 100 * 1024;
+/// `--json-schema` for the run's answer (#61). The reply comes back in `structured_output.reply`, so
+/// it never carries a preamble about files the run couldn't write.
+pub const REPLY_SCHEMA: &str = r#"{"type":"object","properties":{"reply":{"type":"string","description":"The reply text exactly as it should be sent, with nothing before or after it."}},"required":["reply"],"additionalProperties":false}"#;
 
 impl ClaudeRunner {
     pub fn args(request: &RunRequest) -> Vec<String> {
@@ -91,6 +94,8 @@ impl ClaudeRunner {
             .map(|arg| arg.to_string()),
         );
         args.push(format!("{}", request.budget_usd));
+        args.push("--json-schema".into());
+        args.push(REPLY_SCHEMA.into());
         if let Some(model) = &request.model {
             args.push("--model".into());
             args.push(model.clone());
@@ -155,7 +160,9 @@ fn failed(outcome: &str) -> RunResult {
     }
 }
 
-/// Reads Claude's `--output-format json` result and names the outcome.
+/// Reads Claude's `--output-format json` result and names the outcome. The reply is
+/// `structured_output.reply`; a run that ends without it (Claude declined, or the output never
+/// validated) is `empty_output`, never its free text.
 pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
     let result: Option<Value> = stdout
         .lines()
@@ -179,6 +186,12 @@ pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
         .unwrap_or("")
         .trim()
         .to_owned();
+    let reply = result
+        .as_ref()
+        .and_then(|value| value.get("structured_output")?.get("reply")?.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
     if is_error || code != Some(0) {
         let haystack = format!("{text}\n{stderr}").to_ascii_lowercase();
         let outcome = if haystack.contains("rate limit") || haystack.contains("rate_limit") {
@@ -198,7 +211,7 @@ pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
             cost_usd: cost,
         };
     }
-    if text.is_empty() {
+    if reply.is_empty() {
         return RunResult {
             outcome: "empty_output".into(),
             stdout_reply: None,
@@ -207,7 +220,7 @@ pub fn classify(code: Option<i32>, stdout: &str, stderr: &str) -> RunResult {
     }
     RunResult {
         outcome: "ok".into(),
-        stdout_reply: Some(text),
+        stdout_reply: Some(reply),
         cost_usd: cost,
     }
 }
@@ -362,6 +375,11 @@ mod tests {
             !args.iter().any(|a| a.contains("secret prompt")),
             "the prompt goes on stdin"
         );
+        let schema: Value = serde_json::from_str(
+            &args[args.iter().position(|a| a == "--json-schema").unwrap() + 1],
+        )
+        .unwrap();
+        assert_eq!(schema["required"], serde_json::json!(["reply"]));
     }
 
     #[test]
@@ -396,7 +414,7 @@ mod tests {
     fn classify_names_outcomes() {
         let ok = classify(
             Some(0),
-            r#"{"type":"result","is_error":false,"result":" all green ","total_cost_usd":0.01}"#,
+            r#"{"type":"result","is_error":false,"result":"{\"reply\":\" all green \"}","structured_output":{"reply":" all green "},"total_cost_usd":0.01}"#,
             "",
         );
         assert_eq!(
@@ -409,6 +427,28 @@ mod tests {
         );
         assert_eq!(
             classify(Some(0), r#"{"is_error":false,"result":""}"#, "").outcome,
+            "empty_output"
+        );
+        // Fail closed: free text without structured_output is never sent as the reply (#61).
+        assert_eq!(
+            classify(
+                Some(0),
+                r#"{"is_error":false,"result":"I can't write files, so here is the reply: hi"}"#,
+                ""
+            ),
+            RunResult {
+                outcome: "empty_output".into(),
+                stdout_reply: None,
+                cost_usd: None
+            }
+        );
+        assert_eq!(
+            classify(
+                Some(0),
+                r#"{"is_error":false,"result":"x","structured_output":{"reply":"  "}}"#,
+                ""
+            )
+            .outcome,
             "empty_output"
         );
         assert_eq!(
