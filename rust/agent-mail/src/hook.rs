@@ -271,8 +271,11 @@ impl Audience {
     /// Mail tagged with a project this PC knows (a `workspaces` key, or a folder of that name
     /// directly under a `checkout_roots` folder) belongs to sessions working inside that folder
     /// (#99). It stays unacked, so `digest` and `fetch_inbox` still list it. A session without a
-    /// record of its own, or a tag this PC doesn't know, sees the mail as before. A checkout that
-    /// resolves to this session's folder wins over the tag, which covers renamed repos.
+    /// record of its own, or a tag this PC doesn't know, sees the mail as before. So does a session
+    /// working outside every `workspaces` folder and `checkout_roots` folder (a linked worktree
+    /// elsewhere, or a path reached through a junction): this PC can't tell which project it is in,
+    /// so the rule fails open. A checkout that resolves to this session's folder wins over the tag,
+    /// which covers renamed repos.
     fn project_hides(&self, message: &mail_core::Message) -> bool {
         let (Some(project), Some(policy), Some(own)) = (&message.project, &self.policy, self.own())
         else {
@@ -285,6 +288,11 @@ impl Audience {
             !mail_core::claude_sessions::inside(std::slice::from_ref(own), folder).is_empty()
         };
         if mine(&folder) {
+            return false;
+        }
+        let placed = policy.workspaces.values().any(|w| mine(&w.path))
+            || policy.checkout_roots.iter().any(|root| mine(root));
+        if !placed {
             return false;
         }
         if let Some(checkout) = &message.checkout {
@@ -1173,6 +1181,16 @@ mod audience_tests {
         assert_eq!(
             texts(&Audience::read_with(&home, Some(&sessions), "me", None)),
             vec!["m3", "m4", "m5", "m6", "m7"]
+        );
+
+        // A session outside every known folder (a worktree elsewhere): it can't be placed, so
+        // nothing is filtered by project.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        record(&sessions, std::process::id(), "me", &elsewhere);
+        assert_eq!(
+            texts(&Audience::read_with(&home, Some(&sessions), "me", None)),
+            vec!["m1", "m2", "m3", "m4", "m5", "m6", "m7"]
         );
 
         // A session with no record of its own (Codex, Cursor): nothing is filtered by project.
