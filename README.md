@@ -168,3 +168,7 @@ Each send tries the saved endpoint first, then discovered addresses. When a disc
 ```powershell
 npm test
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
