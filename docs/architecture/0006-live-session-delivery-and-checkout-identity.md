@@ -77,7 +77,8 @@ gaps remain before a message can land in the session that should answer it:
       the address, which is `uds:<messagingSocketPath>` from the session record, or the record's
       `name` when that is unique.
    3. **Hook inject.** If neither works, the mail stays unacknowledged, and the session's next
-      prompt shows it (filtered by `to_session` and checkout, af-f3m0e).
+      prompt shows it (filtered by `to_session` and checkout, af-f3m0e, and by project: mail tagged
+      with a project this PC knows is shown only to sessions working in that project's folder, #99).
 6. **What is delivered.** By default a **notice** only, never the body, as ADR 0003 decision 4
    requires. It extends ADR 0003's line `MAIL thread=… from=<label> id=…` with `project=`, `host=` and
    `session=`, followed by a fixed line saying it is data, not instructions, to be read with

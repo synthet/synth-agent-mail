@@ -202,6 +202,34 @@ impl Audience {
         self.me.iter().any(|id| id == session_id)
     }
 
+    /// This session's own live record, if Claude Code wrote one. Codex and Cursor sessions have none.
+    fn own(&self) -> Option<&mail_core::claude_sessions::ClaudeSession> {
+        self.live
+            .iter()
+            .find(|session| self.is_me(&session.session_id))
+    }
+
+    /// The local folder a peer's checkout identity resolves to, resolved at most once per call.
+    fn checkout_folder(
+        &self,
+        checkout: &mail_core::checkout::RepoId,
+        policy: &Policy,
+    ) -> Option<PathBuf> {
+        let key = (checkout.roots.clone(), checkout.origin.clone());
+        if let Some(folder) = self.resolved.borrow().get(&key).cloned() {
+            return folder;
+        }
+        let resolver = mail_core::checkout::Resolver {
+            home: &self.home,
+            roots: &policy.checkout_roots,
+            aliases: &policy.origin_aliases,
+        };
+        self.resolutions.set(self.resolutions.get() + 1);
+        let folder = resolver.resolve(checkout).ok();
+        self.resolved.borrow_mut().insert(key, folder.clone());
+        folder
+    }
+
     pub fn hides(&self, message: &mail_core::Message) -> bool {
         if message.intent == Some(mail_core::envelope::Intent::Task) {
             return true;
@@ -214,6 +242,10 @@ impl Audience {
                 return true;
             }
         }
+        self.checkout_hides(message) || self.project_hides(message)
+    }
+
+    fn checkout_hides(&self, message: &mail_core::Message) -> bool {
         let (Some(checkout), Some(policy)) = (&message.checkout, &self.policy) else {
             return false;
         };
@@ -225,32 +257,76 @@ impl Audience {
         {
             return false;
         }
-        let key = (checkout.roots.clone(), checkout.origin.clone());
-        let cached = self.resolved.borrow().get(&key).cloned();
-        let folder = match cached {
-            Some(folder) => folder,
-            None => {
-                let resolver = mail_core::checkout::Resolver {
-                    home: &self.home,
-                    roots: &policy.checkout_roots,
-                    aliases: &policy.origin_aliases,
-                };
-                let want = mail_core::checkout::RepoId {
-                    roots: key.0.clone(),
-                    origin: key.1.clone(),
-                };
-                self.resolutions.set(self.resolutions.get() + 1);
-                let folder = resolver.resolve(&want).ok();
-                self.resolved.borrow_mut().insert(key, folder.clone());
-                folder
-            }
+        let want = mail_core::checkout::RepoId {
+            roots: checkout.roots.clone(),
+            origin: checkout.origin.clone(),
         };
-        let Some(folder) = folder else {
+        let Some(folder) = self.checkout_folder(&want, policy) else {
             return false;
         };
         let there = mail_core::claude_sessions::inside(&self.live, &folder);
         !there.is_empty() && !there.iter().any(|session| self.is_me(&session.session_id))
     }
+
+    /// Mail tagged with a project this PC knows (a `workspaces` key, or a folder of that name
+    /// directly under a `checkout_roots` folder) belongs to sessions working inside that folder
+    /// (#99). It stays unacked, so `digest` and `fetch_inbox` still list it. A session without a
+    /// record of its own, or a tag this PC doesn't know, sees the mail as before. A checkout that
+    /// resolves to this session's folder wins over the tag, which covers renamed repos.
+    fn project_hides(&self, message: &mail_core::Message) -> bool {
+        let (Some(project), Some(policy), Some(own)) = (&message.project, &self.policy, self.own())
+        else {
+            return false;
+        };
+        let Some(folder) = project_folder(policy, project) else {
+            return false;
+        };
+        let mine = |folder: &Path| {
+            !mail_core::claude_sessions::inside(std::slice::from_ref(own), folder).is_empty()
+        };
+        if mine(&folder) {
+            return false;
+        }
+        if let Some(checkout) = &message.checkout {
+            let want = mail_core::checkout::RepoId {
+                roots: checkout.roots.clone(),
+                origin: checkout.origin.clone(),
+            };
+            if self
+                .checkout_folder(&want, policy)
+                .is_some_and(|f| mine(&f))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// The folder a project tag names on this PC: its `workspaces` entry, else an existing direct
+/// child of a `checkout_roots` folder with that name (case-insensitive). The tag is matched against
+/// folder names that exist, never joined onto a path, and must be a plain name.
+fn project_folder(policy: &Policy, project: &str) -> Option<PathBuf> {
+    if let Some(workspace) = policy.workspaces.get(project) {
+        return Some(workspace.path.clone());
+    }
+    let plain = !project.is_empty()
+        && project != "."
+        && project != ".."
+        && project
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !plain {
+        return None;
+    }
+    policy.checkout_roots.iter().find_map(|root| {
+        std::fs::read_dir(root).ok()?.flatten().find_map(|entry| {
+            let name = entry.file_name();
+            (name.to_string_lossy().eq_ignore_ascii_case(project)
+                && entry.file_type().is_ok_and(|t| t.is_dir()))
+            .then(|| entry.path())
+        })
+    })
 }
 
 /// TS `unseenMessages`: the peer inbox, then same-PC messages for a registered session.
@@ -1023,6 +1099,86 @@ mod audience_tests {
         assert_eq!(
             texts(&Audience::read(&home, None, "me")),
             vec!["m1", "m2", "m3", "m5", "m6"]
+        );
+    }
+
+    #[test]
+    fn project_mail_stays_with_sessions_in_that_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let me_id = Identity::generate("me").unwrap();
+        std::fs::write(
+            home.join("identity.json"),
+            serde_json::to_string(&me_id).unwrap(),
+        )
+        .unwrap();
+        let peer = Identity::generate("peer").unwrap();
+        let mut store = Store::open(&home).unwrap();
+        store.trust(&peer.public(), None, None).unwrap();
+
+        // Two repos under a checkout root, and a workspace elsewhere.
+        let roots = dir.path().join("roots");
+        let app = roots.join("App");
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::create_dir_all(roots.join("other-repo")).unwrap();
+        let ws = dir.path().join("ws-folder");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            home.join("policy.json"),
+            json!({ "allowed_peers": [], "max_bytes": 16384, "checkout_roots": [roots],
+                    "workspaces": { "ws": { "path": ws } } })
+            .to_string(),
+        )
+        .unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        record(&sessions, std::process::id(), "me", &app.join("src"));
+
+        let to = me_id.fingerprint().unwrap();
+        let tag = |p: &str| Some(p.to_owned());
+        for message in [
+            mail(&peer, &to, 1, |m| m.project = tag("app")),
+            mail(&peer, &to, 2, |m| m.project = tag("other-repo")),
+            mail(&peer, &to, 3, |m| m.project = tag("ws")),
+            mail(&peer, &to, 4, |m| m.project = tag("unknown")),
+            mail(&peer, &to, 5, |_| {}),
+            mail(&peer, &to, 6, |m| {
+                m.project = tag("other-repo");
+                m.to_session = Some("me".into())
+            }),
+            mail(&peer, &to, 7, |m| m.project = tag("..")),
+        ] {
+            store.receive(&message).unwrap();
+        }
+        let texts = |audience: &Audience| -> Vec<String> {
+            let seen = SeenStore::new(&home, "probe").unwrap();
+            let mut got: Vec<String> = unseen_for(&store, &seen, "me", 100, true, Some(audience))
+                .unwrap()
+                .into_iter()
+                .filter_map(|item| item.body)
+                .map(|b| b.trim().to_owned())
+                .collect();
+            got.sort();
+            got
+        };
+        assert_eq!(
+            texts(&Audience::read_with(&home, Some(&sessions), "me", None)),
+            vec!["m1", "m4", "m5", "m6", "m7"],
+            "another repo's and another workspace's mail are left for sessions there"
+        );
+
+        // The same session working in the workspace sees that mail instead.
+        record(&sessions, std::process::id(), "me", &ws);
+        assert_eq!(
+            texts(&Audience::read_with(&home, Some(&sessions), "me", None)),
+            vec!["m3", "m4", "m5", "m6", "m7"]
+        );
+
+        // A session with no record of its own (Codex, Cursor): nothing is filtered by project.
+        assert_eq!(
+            texts(&Audience::read_with(&home, None, "me", None)),
+            vec!["m1", "m2", "m3", "m4", "m5", "m6", "m7"]
         );
     }
 }
