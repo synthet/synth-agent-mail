@@ -11,8 +11,8 @@ import { ENVELOPE_VERSION, messageSchema, receipt, seal, signMessage, unseal, ve
 export const peerSendShape = {
   recipient: z.string().min(1).describe("Trusted name or full public-key fingerprint"),
   text: z.string().min(1).max(64 * 1024),
-  message_id: z.string().uuid().optional().describe("Reuse on retry to avoid duplicate delivery"),
-  conversation_id: z.string().uuid().optional(),
+  message_id: z.string().guid().optional().describe("Reuse on retry to avoid duplicate delivery"),
+  conversation_id: z.string().guid().optional(),
   harness: z.string().min(1).max(80).optional().describe("Override the harness name configured on this MCP server."),
   agent_name: z.string().min(1).max(120).optional().describe("Override the agent name configured on this MCP server."),
   model: z.string().min(1).max(120).optional().describe("Override the model name configured on this MCP server."),
@@ -23,7 +23,7 @@ export const peerSendShape = {
     .describe("Recipient session that should handle this message (agent-mail/1.1)."),
   hop: z.number().int().min(0).max(16).optional().describe("Reply depth in an automated exchange (agent-mail/1.1)."),
   auto_reply: z.boolean().optional().describe("True when no human wrote this message; receivers never auto-reply to it (agent-mail/1.1)."),
-  in_reply_to: z.string().uuid().optional().describe("Message id this one answers (agent-mail/1.1)."),
+  in_reply_to: z.string().guid().optional().describe("Message id this one answers (agent-mail/1.1)."),
 };
 const ROUTING_FIELDS = ["to_session", "hop", "auto_reply", "in_reply_to"] as const;
 /** ADR 0003 loop guard: an automatic reply is refused once the exchange reaches this depth. */
@@ -32,11 +32,11 @@ const MAX_HOP = 16;
 
 export const peerReplyShape = {
   sender: z.string().regex(/^[a-f0-9]{64}$/).describe("Fingerprint of the peer that sent the message being answered"),
-  message_id: z.string().uuid().describe("Id of the received message being answered"),
+  message_id: z.string().guid().describe("Id of the received message being answered"),
   text: z.string().min(1).max(64 * 1024),
   automatic: z.boolean().default(false)
     .describe("True when no human wrote or approved this reply. Sent as auto_reply, which receivers never answer automatically."),
-  reply_id: z.string().uuid().optional().describe("Reuse on retry to avoid a duplicate reply"),
+  reply_id: z.string().guid().optional().describe("Reuse on retry to avoid a duplicate reply"),
 };
 export type ReplyOptions = z.input<z.ZodObject<typeof peerReplyShape>>;
 /** How long a definite /capabilities answer is reused before the next probe. */
@@ -278,7 +278,7 @@ export class Peer {
       if (req.method === "GET" && req.url?.startsWith("/identity?")) {
         try {
           const url = new URL(req.url, "http://localhost");
-          const nonce = z.string().uuid().parse(url.searchParams.get("nonce"));
+          const nonce = z.string().guid().parse(url.searchParams.get("nonce"));
           const port = (server.address() as { port: number }).port;
           res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(advertisement(this.identity, port, nonce)));
         } catch { res.writeHead(400).end(); }

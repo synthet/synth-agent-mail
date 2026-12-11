@@ -4,8 +4,8 @@ import { fingerprint, publicIdentity, publicIdentitySchema, signed, verified, ty
 import { agentSchema, originSchema } from "./metadata.js";
 
 const unsignedSchema = z.object({
-  id: z.string().uuid(),
-  conversation_id: z.string().uuid(),
+  id: z.string().guid(),
+  conversation_id: z.string().guid(),
   sender: z.string().regex(/^[a-f0-9]{64}$/),
   recipient: z.string().regex(/^[a-f0-9]{64}$/),
   text: z.string().min(1).max(64 * 1024).refine((text) => Buffer.byteLength(text, "utf8") <= 64 * 1024, "Text exceeds 64 KiB"),
@@ -17,7 +17,7 @@ const unsignedSchema = z.object({
   to_session: z.string().trim().min(1).max(200).refine((value) => !/[\r\n]/.test(value), "to_session cannot contain line breaks").optional(),
   hop: z.number().int().min(0).max(16).optional(),
   auto_reply: z.boolean().optional(),
-  in_reply_to: z.string().uuid().optional(),
+  in_reply_to: z.string().guid().optional(),
 }).strict();
 /** Message envelope version this build accepts, advertised at GET /capabilities. */
 export const ENVELOPE_VERSION = "agent-mail/1.1";
