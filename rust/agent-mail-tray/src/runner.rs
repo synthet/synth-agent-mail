@@ -321,15 +321,16 @@ pub fn reply_file_text(path: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// AC-14 (b) then (c): a non-empty `reply.md` wins over the final stdout message. `reply.md` counts
-/// whenever the run ended cleanly, including with an empty stdout result; stdout counts only for `ok`.
+/// AC-14 (b) then (c): the run's structured `reply` wins over a non-empty `reply.md`. The structured
+/// reply counts only for `ok`; `reply.md` counts whenever the run ended cleanly, including with an
+/// empty stdout result.
 pub fn collected_reply(
     outcome: &str,
     reply_file: Option<String>,
     stdout_reply: Option<String>,
 ) -> Option<String> {
     match outcome {
-        "ok" => reply_file.or(stdout_reply),
+        "ok" => stdout_reply.or(reply_file),
         "empty_output" => reply_file,
         _ => None,
     }
@@ -387,11 +388,15 @@ mod tests {
     }
 
     #[test]
-    fn reply_md_wins_even_when_stdout_is_empty() {
+    fn structured_reply_wins_and_reply_md_still_counts_when_stdout_is_empty() {
         let file = || Some("from reply.md".to_owned());
         let stdout = || Some("from stdout".to_owned());
         assert_eq!(
             collected_reply("ok", file(), stdout()).as_deref(),
+            Some("from stdout")
+        );
+        assert_eq!(
+            collected_reply("ok", file(), None).as_deref(),
             Some("from reply.md")
         );
         assert_eq!(

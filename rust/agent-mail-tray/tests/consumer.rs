@@ -165,7 +165,8 @@ async fn tagged_mail_runs_in_its_folder_and_the_reply_comes_back_with_the_guards
     assert!(pass().is_empty(), "the first pass only records the backlog");
     assert!(pass().is_empty());
 
-    // Tagged mail: a run in the demo folder; reply.md beats stdout.
+    // Tagged mail: a run in the demo folder that writes reply.md and returns a structured reply:
+    // the structured reply is sent (AC-14 (b) before (c)).
     let asked = send(
         &alice,
         "bob",
@@ -191,7 +192,7 @@ async fn tagged_mail_runs_in_its_folder_and_the_reply_comes_back_with_the_guards
             .find(|m| m.in_reply_to.as_deref() == Some(asked.as_str()))
     })
     .await;
-    assert_eq!(answer.text, "answer from reply.md");
+    assert_eq!(answer.text, "answer from stdout");
     assert_eq!(answer.auto_reply, Some(true));
     assert_eq!(answer.hop, Some(1));
     assert_eq!(answer.project.as_deref(), Some("demo"));

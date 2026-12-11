@@ -486,7 +486,7 @@ fn run_and_reply(
     });
     // Close the run-bound window first, so a late reply_to_message can't make a second reply.
     store.close_run(&run_id)?;
-    // AC-14: a run-bound reply (T-7) wins, then reply.md, then the run's structured `reply`.
+    // AC-14: a run-bound reply (T-7) wins, then the run's structured `reply`, then reply.md.
     if store.run_reply(&run_id)?.is_some() {
         store.finish_run(&run_id, "done", &result.outcome, result.cost_usd, None)?;
         return Ok((
