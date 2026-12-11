@@ -13,8 +13,8 @@ export const DISCOVERY_GROUP = "239.255.77.31";
 const REJOIN_MS = 30_000;
 export interface DiscoveredPeer { identity: PublicIdentity; fingerprint: string; endpoint: string }
 export interface DiscoveryOptions { port?: number; group?: string; interface?: string; timeoutMs?: number; tailscale?: boolean; peerPort?: number }
-const querySchema = z.object({ protocol: z.literal("agent-mail/1 discover"), nonce: z.string().uuid() }).strict();
-const advertSchema = z.object({ protocol: z.literal("agent-mail/1 advert"), nonce: z.string().uuid(), identity: publicIdentitySchema, port: z.number().int().min(1).max(65535) }).strict();
+const querySchema = z.object({ protocol: z.literal("agent-mail/1 discover"), nonce: z.string().guid() }).strict();
+const advertSchema = z.object({ protocol: z.literal("agent-mail/1 advert"), nonce: z.string().guid(), identity: publicIdentitySchema, port: z.number().int().min(1).max(65535) }).strict();
 
 export function parseAdvert(data: Buffer, address: string, nonce: string): DiscoveredPeer {
   if (data.length > 4096 || !isIP(address)) throw new Error("Invalid discovery packet");
@@ -119,7 +119,7 @@ function closeSocket(socket: Socket): Promise<void> { return new Promise((resolv
 
 /** Only addresses reported by the local Tailscale CLI are probed; no subnet sweep or central mailbox. */
 export function tailscaleAddresses(status: unknown): string[] {
-  const parsed = z.object({ Peer: z.record(z.object({ Online: z.boolean().optional(), TailscaleIPs: z.array(z.string()).optional() })).optional() }).parse(status);
+  const parsed = z.object({ Peer: z.record(z.string(), z.object({ Online: z.boolean().optional(), TailscaleIPs: z.array(z.string()).optional() })).optional() }).parse(status);
   return [...new Set(Object.values(parsed.Peer ?? {}).filter((p) => p.Online !== false).flatMap((p) => p.TailscaleIPs ?? []).filter((ip) => isIP(ip)))].slice(0, 256);
 }
 

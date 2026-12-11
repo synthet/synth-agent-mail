@@ -40,7 +40,7 @@ const dispatchSchema = z.object({
     per_peer_per_minute: z.number().int().min(1).max(60).default(2),
     timeout_ms: z.number().int().min(5_000).max(600_000).default(60_000),
     budget_usd: z.number().positive().max(5).default(0.25),
-  }).strict().default({}),
+  }).strict().prefault({}),
   peers: z.record(z.string().regex(/^[0-9a-f]{64}$/, "peers are keyed by full lowercase fingerprint"), dispatchPeerSchema).default({}),
 }).strict().superRefine((dispatch, ctx) => {
   if (dispatch.swarm_command !== undefined) return;
@@ -58,7 +58,7 @@ export const policySchema = z.object({
   max_bytes: z.number().int().min(1).max(64 * 1024),
   forbid_action_requests: z.boolean().default(false).describe("Opt-in: deny messages that ask a peer to push, delete or trust"),
   auto_answer_types: z.array(z.string().min(1)).default([]).describe("Legacy alias: query types answered for every dispatch peer that has a workspace"),
-  dispatch: dispatchSchema.default({}),
+  dispatch: dispatchSchema.prefault({}),
 }).strict();
 export type Policy = z.infer<typeof policySchema>;
 type DispatchPeerPolicy = z.infer<typeof dispatchPeerSchema>;
