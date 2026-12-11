@@ -1,7 +1,8 @@
 # ADR 0005 — Rust mailer, tray consumer and headless agents in project folders
 
 Date: 2026-11-17
-Status: Proposed. The owner approved the design on 2026-11-16; this text is under review.
+Status: Proposed. The owner approved the design on 2026-11-16; this text is under review. The owner
+decided on 2026-11-18 to run the Rust stack only (see [Owner decision](#owner-decision-2026-11-18)).
 Spec: [`docs/specs/rust-agent-mail/spec.md`](../specs/rust-agent-mail/spec.md).
 
 ## Context
@@ -119,6 +120,17 @@ built in Rust, and the MCP server becomes a native CLI.
 - A tray loopback send API. The CLI and MCP write to `mail.db` directly.
 - A Windows service running before logon. Per-user logon tasks keep the keys and folders under the
   owner's account.
+
+## Owner decision (2026-11-18)
+
+- **Rust only, as a full mesh.** Every PC runs the Rust stack and pairs with every other PC on it. New
+  pairings, features and fixes go to Rust only.
+- **The TypeScript stack is frozen now and retired later.** Its peer, tray and MCP server get no new
+  pairings or features. A PC stops and disables them at its per-PC cutover, after T-7 and T-10
+  (`docs/operations.md`, "Rust cutover"). Until then they keep running beside the Rust stack.
+- **The MCP server name stays `agent-mail`.** At cutover the `agent-mail` entry in each harness's MCP
+  configuration is pointed at `agent-mail.exe` (`agent-mail --home <home> mcp ...`), so sessions keep the
+  same tool names.
 
 ## Consequences
 

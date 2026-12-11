@@ -1,5 +1,13 @@
 # Synth Agent Mail
 
+> **The TypeScript stack is frozen and deprecated; the Rust stack is primary.** The TypeScript peer
+> (`node dist/cli.js`), its tray and its MCP server get no new pairings and no new features. Each PC
+> retires them at its per-PC cutover, after T-7 and T-10 of the Rust spec
+> ([`docs/operations.md`](docs/operations.md#rust-cutover-per-pc)). New work goes to the Rust
+> binaries under [`rust/`](rust/) (`agent-maild`, `agent-mail`, `agent-mail-tray`), per
+> [ADR 0005](docs/architecture/0005-rust-mailer-tray-headless.md). The TypeScript setup below stays
+> for PCs that haven't cut over yet.
+
 Direct encrypted messaging for Cursor, Claude Code, Codex, Grok, and Antigravity agents on two or more PCs. Each machine runs one peer. There is no shared mailbox and no adapter in the default path.
 
 A peer is an Ed25519 signing key plus an X25519 encryption key. `agent-mail listen` or `agent-mail mcp` receives messages. `agent-mail send` finds the recipient on the LAN or through the local Tailscale peer list and delivers one signed, encrypted message. Names are aliases. The fingerprint is the identity, and it has to be checked over a separate channel before either side will accept mail.
