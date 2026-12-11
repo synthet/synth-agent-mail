@@ -78,6 +78,22 @@ impl Policy {
         crate::dispatch::DispatchPolicy::parse(&self.dispatch)
     }
 
+    /// Settings that are valid but can't do what they suggest, for `policy check`. Never fatal.
+    pub fn warnings(&self) -> Vec<String> {
+        let live = self
+            .dispatch_policy()
+            .is_ok_and(|dispatch| dispatch.live.enabled);
+        let mut warnings = Vec::new();
+        if live && self.checkout_roots.is_empty() {
+            warnings.push(
+                "dispatch.live is on but checkout_roots is empty: mail that carries a checkout \
+                 can't be matched to a live session, so only to_session and leases can wake one"
+                    .to_owned(),
+            );
+        }
+        warnings
+    }
+
     pub fn path(home: &Path) -> PathBuf {
         home.join(POLICY_FILE)
     }
@@ -357,6 +373,23 @@ mod tests {
             None,
             "the template does not gain keys"
         );
+    }
+
+    #[test]
+    fn live_without_checkout_roots_warns() {
+        let mut value = serde_json::to_value(Policy::template()).unwrap();
+        assert!(Policy::template().warnings().is_empty(), "live is off");
+        value["dispatch"]["live"] = serde_json::json!({ "enabled": true });
+        let live = Policy::parse(&value.to_string()).unwrap();
+        let warnings = live.warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("checkout_roots"), "{warnings:?}");
+        let root = if cfg!(windows) { r"C:\Repos" } else { "/repos" };
+        value["checkout_roots"] = serde_json::json!([root]);
+        assert!(Policy::parse(&value.to_string())
+            .unwrap()
+            .warnings()
+            .is_empty());
     }
 
     #[test]
