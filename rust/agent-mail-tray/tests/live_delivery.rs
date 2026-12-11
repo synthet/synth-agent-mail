@@ -223,3 +223,113 @@ fn a_notice_is_written_to_the_checkout_session_and_the_token_stays_out_of_the_le
         "nothing written with live off"
     );
 }
+
+/// `policy` without `checkout_roots`: the shape that left checkout mail unroutable on a real PC.
+fn policy_without_roots(home: &Path, peer: &str) {
+    std::fs::write(
+        home.join("policy.json"),
+        json!({
+            "allowed_peers": [], "max_bytes": 16384,
+            "dispatch": { "enabled": true, "live": { "enabled": true },
+                "limits": { "per_peer_per_minute": 10, "timeout_ms": 30000, "budget_usd": 0.1 },
+                "peers": { peer: {} } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_checkout_that_finds_no_session_says_why_in_the_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("bob");
+    std::fs::create_dir_all(&home).unwrap();
+    let bob = Identity::generate("bob").unwrap();
+    std::fs::write(
+        home.join("identity.json"),
+        serde_json::to_string(&bob).unwrap(),
+    )
+    .unwrap();
+    let alice = Identity::generate("alice").unwrap();
+    let alice_fp = alice.fingerprint().unwrap();
+    Store::open(&home)
+        .unwrap()
+        .trust(&alice.public(), None, None)
+        .unwrap();
+
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    git(&src, &["init", "-q"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "root"]);
+    let roots = dir.path().join("roots");
+    std::fs::create_dir_all(&roots).unwrap();
+    let app = roots.join("app");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            &src.to_string_lossy(),
+            &app.to_string_lossy(),
+        ],
+    );
+    let other_roots = dir.path().join("other-roots");
+    std::fs::create_dir_all(&other_roots).unwrap();
+    let checkout = mail_core::checkout::local_checkout(&src).unwrap();
+
+    // One live session, but in a folder outside every checkout.
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let pid = std::process::id();
+    std::fs::write(
+        sessions.join(format!("{pid}.json")),
+        json!({ "pid": pid, "sessionId": "bob-session", "cwd": elsewhere, "kind": "interactive",
+                "procStart": process_start(pid).unwrap().to_string(),
+                "messagingSocketPath": format!(r"\\.\pipe\agent-mail-consumer-why-{pid}") })
+        .to_string(),
+    )
+    .unwrap();
+
+    let runners = default_runners();
+    let mut window = RateWindow::default();
+    policy_without_roots(&home, &alice_fp);
+    assert!(tick_in(&home, &mut window, &runners, Some(&sessions))
+        .unwrap()
+        .is_empty());
+    let mut skip = |id: &str| {
+        let mail = message(&alice, &bob.fingerprint().unwrap(), id, checkout.clone());
+        Store::open(&home).unwrap().receive(&mail).unwrap();
+        let records = tick_in(&home, &mut window, &runners, Some(&sessions)).unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].step, "skip", "{records:?}");
+        records[0].detail.clone()
+    };
+
+    let no_roots = skip("00000000-0000-4000-8000-0000000000f1");
+    assert!(
+        no_roots.starts_with("no_live_owner; checkout: ") && no_roots.contains("checkout_roots"),
+        "{no_roots}"
+    );
+
+    policy(&home, &alice_fp, &roots, true);
+    let no_session = skip("00000000-0000-4000-8000-0000000000f2");
+    assert!(
+        no_session.contains("checkout: no live session in the checkout"),
+        "{no_session}"
+    );
+
+    policy(&home, &alice_fp, &other_roots, true);
+    let not_found = skip("00000000-0000-4000-8000-0000000000f3");
+    assert!(
+        not_found.contains("checkout: no checkout of this repo"),
+        "{not_found}"
+    );
+
+    let ledger = std::fs::read_to_string(home.join("ledger.jsonl")).unwrap();
+    assert!(
+        ledger.contains("no_live_owner; checkout: no checkout_roots"),
+        "{ledger}"
+    );
+}

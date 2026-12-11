@@ -157,16 +157,17 @@ pub fn tick_in(
             && !live.is_empty()
             && message.hop.unwrap_or(0) < mail_core::send::MAX_AUTO_HOP
             && message.intent != Some(mail_core::envelope::Intent::Task);
+        let (checkout, checkout_why) = if routable {
+            checkout_match(home, &policy, &message, &live)
+        } else {
+            (CheckoutMatch::None, None)
+        };
         let context = Context {
             rate_ok,
             already_answered: store.has_auto_reply(&message.id, None)?,
             sessions: live_context.clone(),
             sent_in_conversation: store.sessions_sent_in(&message.conversation_id)?,
-            checkout: if routable {
-                checkout_match(home, &policy, &message, &live)
-            } else {
-                CheckoutMatch::None
-            },
+            checkout,
             ..Context::default()
         };
         let decision = decide(
@@ -194,7 +195,14 @@ pub fn tick_in(
             });
         };
         match decision {
-            Decision::Skip(reason) => record("skip", reason.as_str().into(), None, None),
+            Decision::Skip(reason) => {
+                // A checkout that matched no session says why, so a missing checkout_roots shows.
+                let detail = match &checkout_why {
+                    Some(why) => format!("{}; checkout: {why}", reason.as_str()),
+                    None => reason.as_str().into(),
+                };
+                record("skip", detail, None, None)
+            }
             Decision::Answer(query) => {
                 rate.record(&message.sender, now);
                 let workspace = peer
@@ -318,15 +326,16 @@ pub fn tick_in(
     Ok(records)
 }
 
-/// ADR 0006 decision 4.3: which live session, if any, works in the checkout the message names.
+/// ADR 0006 decision 4.3: which live session, if any, works in the checkout the message names,
+/// and, when a checkout matched none, why.
 fn checkout_match(
     home: &Path,
     policy: &Policy,
     message: &Message,
     live: &[crate::live::ClaudeSession],
-) -> CheckoutMatch {
+) -> (CheckoutMatch, Option<String>) {
     let Some(checkout) = &message.checkout else {
-        return CheckoutMatch::None;
+        return (CheckoutMatch::None, None);
     };
     let resolver = mail_core::checkout::Resolver {
         home,
@@ -337,13 +346,17 @@ fn checkout_match(
         roots: checkout.roots.clone(),
         origin: checkout.origin.clone(),
     };
-    let Ok(folder) = resolver.resolve(&want) else {
-        return CheckoutMatch::None;
+    let folder = match resolver.resolve(&want) {
+        Ok(folder) => folder,
+        Err(why) => return (CheckoutMatch::None, Some(why.to_string())),
     };
     match crate::live::inside(live, &folder).as_slice() {
-        [] => CheckoutMatch::None,
-        [only] => CheckoutMatch::One(only.session_id.clone()),
-        _ => CheckoutMatch::Ambiguous,
+        [] => (
+            CheckoutMatch::None,
+            Some("no live session in the checkout".into()),
+        ),
+        [only] => (CheckoutMatch::One(only.session_id.clone()), None),
+        _ => (CheckoutMatch::Ambiguous, None),
     }
 }
 
