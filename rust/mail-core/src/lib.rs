@@ -4,6 +4,7 @@
 //! `src/peer/wire.ts`, `src/peer/metadata.ts`). `test/vectors/agent-mail-v1.json` pins that
 //! contract; see ADR 0005.
 
+pub mod build_info;
 pub mod canonical;
 pub mod checkout;
 pub mod claude_sessions;

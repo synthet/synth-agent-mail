@@ -5,9 +5,13 @@ use std::time::Duration;
 use agent_maild::discovery::{Discovery, DISCOVERY_GROUP, DISCOVERY_PORT};
 use clap::Parser;
 
+/// `--version`: the package version and the commit it was built from.
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| mail_core::build_info::version(env!("CARGO_PKG_VERSION")));
+
 /// agent-mail mailer: receives sealed peer messages into mail.db and runs peer discovery.
 #[derive(Parser)]
-#[command(version)]
+#[command(version = VERSION.as_str())]
 struct Args {
     /// agent-mail home with identity.json; mail.db is created there. Required, never defaulted.
     #[arg(long)]

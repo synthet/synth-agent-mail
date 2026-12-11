@@ -12,9 +12,13 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+/// `--version`: the package version and the commit it was built from.
+static VERSION: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| mail_core::build_info::version(env!("CARGO_PKG_VERSION")));
+
 /// agent-mail tray: dashboard, mailer status and kill switch for one agent-mail home.
 #[derive(Parser, Clone)]
-#[command(version)]
+#[command(version = VERSION.as_str())]
 struct Args {
     /// agent-mail home (identity.json, policy.json, mail.db). Required until the TS cutover (T-10).
     #[arg(long)]

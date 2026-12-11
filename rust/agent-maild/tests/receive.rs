@@ -152,7 +152,10 @@ async fn capabilities_identity_and_unknown_routes() {
         .await;
     assert_eq!(
         caps,
-        serde_json::json!({ "envelope": ["agent-mail/1.1", "agent-mail/1.2", "agent-mail/1.3"] })
+        serde_json::json!({
+            "envelope": ["agent-mail/1.1", "agent-mail/1.2", "agent-mail/1.3"],
+            "build": mail_core::build_info::BUILD,
+        })
     );
 
     let nonce = uuid::Uuid::new_v4().to_string();
