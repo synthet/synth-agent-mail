@@ -9,7 +9,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -43,10 +43,11 @@ pub fn endpoint(home: &Path) -> PathBuf {
 pub fn request(home: &Path, line: &str, timeout: Duration) -> std::io::Result<String> {
     let path = endpoint(home);
     let line = line.to_owned();
+    let deadline = Instant::now() + timeout;
     let (tx, rx) = mpsc::channel();
     // A wedged mailer must not hang the caller, so the blocking exchange runs on its own thread.
     std::thread::spawn(move || {
-        let _ = tx.send(exchange(&path, &line));
+        let _ = tx.send(exchange(&path, &line, deadline));
     });
     rx.recv_timeout(timeout).unwrap_or_else(|_| {
         Err(std::io::Error::new(
@@ -56,18 +57,32 @@ pub fn request(home: &Path, line: &str, timeout: Duration) -> std::io::Result<St
     })
 }
 
+/// Opens the pipe, retrying while every instance is busy (`ERROR_PIPE_BUSY`): the mailer is up but
+/// hasn't created its next instance yet. Any other error, such as no pipe at all, fails at once.
 #[cfg(windows)]
-fn exchange(path: &Path, line: &str) -> std::io::Result<String> {
-    let mut pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)?;
+fn exchange(path: &Path, line: &str, deadline: Instant) -> std::io::Result<String> {
+    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+        {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            opened => break opened?,
+        }
+    };
     pipe.write_all(format!("{line}\n").as_bytes())?;
     read_line(pipe)
 }
 
 #[cfg(unix)]
-fn exchange(path: &Path, line: &str) -> std::io::Result<String> {
+fn exchange(path: &Path, line: &str, _deadline: Instant) -> std::io::Result<String> {
     let mut socket = std::os::unix::net::UnixStream::connect(path)?;
     socket.write_all(format!("{line}\n").as_bytes())?;
     read_line(socket)

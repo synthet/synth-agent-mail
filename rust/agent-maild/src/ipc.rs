@@ -187,6 +187,56 @@ mod tests {
         );
     }
 
+    /// While the only pipe instance is taken, a client must wait for the mailer's next instance
+    /// instead of reading ERROR_PIPE_BUSY as "no mailer" (af-tcgto).
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_busy_pipe_is_retried_until_the_mailer_frees_an_instance() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        let home = tempfile::tempdir().unwrap();
+        let name = mail_core::ipc::endpoint(home.path());
+        let first = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let _holder = ClientOptions::new().open(&name).unwrap();
+        first.connect().await.unwrap();
+
+        let request_home = home.path().to_path_buf();
+        let request = tokio::task::spawn_blocking(move || {
+            mail_core::ipc::request(&request_home, "status", Duration::from_secs(5))
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let next = ServerOptions::new().create(&name).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), next.connect())
+            .await
+            .expect("the client gave up on the busy pipe instead of retrying")
+            .unwrap();
+        let (read, mut write) = tokio::io::split(next);
+        let mut line = String::new();
+        BufReader::new(read).read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "status");
+        write.write_all(b"{\"ok\":true}\n").await.unwrap();
+
+        let reply = request
+            .await
+            .unwrap()
+            .expect("a busy pipe is retried, not read as no mailer");
+        assert_eq!(reply, r#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn with_no_mailer_a_request_still_fails_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        assert!(mail_core::ipc::request(home.path(), "status", Duration::from_secs(5)).is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[tokio::test]
     async fn a_new_message_still_answers_at_once() {
         let (sender, received) = tokio::sync::watch::channel(0u64);
