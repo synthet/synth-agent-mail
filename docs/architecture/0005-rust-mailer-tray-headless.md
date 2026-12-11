@@ -87,8 +87,10 @@ built in Rust, and the MCP server becomes a native CLI.
      text inside `<untrusted-remote-message>`) and `reply.md`.
    - The reply is taken from the first of these that exists:
      1. a run-bound `agent-mail reply` or MCP `reply_to_message` call;
-     2. a non-empty `reply.md`;
-     3. the final stdout `result`.
+     2. the run's structured `reply` (`structured_output.reply`);
+     3. a non-empty `reply.md`.
+   - Steps 2 and 3 swapped on 2026-12-11 (af-r2nja): the prompt asks only for the structured
+     reply, so it comes first.
    - The recipient, thread and `in_reply_to` come from the stored message, never from the agent.
      There is one reply per run.
 9. **Outbound checks move into the send path.** `check_outbound` (secret patterns, size, allowed
