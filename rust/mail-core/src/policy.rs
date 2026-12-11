@@ -99,11 +99,8 @@ impl Policy {
 
     /// Parses and validates policy text, as `load` does for the file.
     pub fn parse(text: &str) -> std::result::Result<Self, String> {
-        let policy: Policy =
-            serde_json::from_str(text).map_err(|error| format!("Invalid policy.json: {error}"))?;
-        policy
-            .validate()
-            .map_err(|error| format!("Invalid policy.json: {error}"))?;
+        let policy: Policy = serde_json::from_str(text).map_err(policy_error)?;
+        policy.validate().map_err(policy_error)?;
         Ok(policy)
     }
 
@@ -255,6 +252,24 @@ fn peer_allowed(recipient: &str, policy: &Policy, store: &Store) -> bool {
     }
 }
 
+/// Says why the policy was refused. A field this build doesn't know usually means the running
+/// process predates the installed build (#90), so the reader is pointed at a restart rather
+/// than at the owner's file.
+fn policy_error(error: impl std::fmt::Display) -> String {
+    let text = error.to_string();
+    let field = text
+        .split_once("unknown field `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(field, _)| field);
+    match field {
+        Some(field) => format!(
+            "policy.json has a field this build does not know: `{field}`. This is agent-mail {}, probably older than the policy; restart this session or its MCP server so it runs the installed build.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        None => format!("Invalid policy.json: {text}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +380,34 @@ mod tests {
         )
         .unwrap();
         assert!(Policy::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_field_this_build_does_not_know_says_the_build_is_older() {
+        let base = serde_json::to_value(Policy::template()).unwrap();
+        let check = |error: String| {
+            assert!(error.contains("older"), "{error}");
+            assert!(error.contains(env!("CARGO_PKG_VERSION")), "{error}");
+            assert!(error.to_lowercase().contains("restart"), "{error}");
+            assert!(error.contains("`future_switch`"), "{error}");
+            assert!(!error.contains("Invalid policy.json"), "{error}");
+            assert!(!error.to_lowercase().contains("edit"), "{error}");
+        };
+        let mut top = base.clone();
+        top["future_switch"] = serde_json::json!(true);
+        check(Policy::parse(&top.to_string()).unwrap_err());
+        // #90: a newer build added a field under dispatch.
+        let mut nested = base.clone();
+        nested["dispatch"] = serde_json::json!({ "future_switch": true });
+        check(Policy::parse(&nested.to_string()).unwrap_err());
+
+        assert!(Policy::parse(r#"{"allowed_peers": ["#)
+            .unwrap_err()
+            .starts_with("Invalid policy.json"));
+        let mut bad = base;
+        bad["max_bytes"] = serde_json::json!(0);
+        assert!(Policy::parse(&bad.to_string())
+            .unwrap_err()
+            .starts_with("Invalid policy.json"));
     }
 }
