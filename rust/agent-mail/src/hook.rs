@@ -155,6 +155,9 @@ pub struct Audience {
     /// Checkout resolutions made during this call, so each distinct checkout is resolved once.
     resolved: std::cell::RefCell<std::collections::HashMap<CheckoutKey, Option<PathBuf>>>,
     resolutions: std::cell::Cell<usize>,
+    /// Project-tag lookups made during this call, so each tag scans `checkout_roots` once (af-2knuw).
+    projects: std::cell::RefCell<std::collections::HashMap<String, Option<PathBuf>>>,
+    project_lookups: std::cell::Cell<usize>,
 }
 
 impl Audience {
@@ -190,12 +193,32 @@ impl Audience {
             policy: Policy::load(home).ok(),
             resolved: Default::default(),
             resolutions: Default::default(),
+            projects: Default::default(),
+            project_lookups: Default::default(),
         }
     }
 
     /// How many checkout resolutions this audience made (each distinct checkout at most once).
     pub fn resolutions(&self) -> usize {
         self.resolutions.get()
+    }
+
+    /// How many project-tag lookups this audience made (each distinct tag at most once).
+    pub fn project_lookups(&self) -> usize {
+        self.project_lookups.get()
+    }
+
+    /// The folder a project tag names on this PC, looked up at most once per call.
+    fn project_folder(&self, policy: &Policy, project: &str) -> Option<PathBuf> {
+        if let Some(folder) = self.projects.borrow().get(project).cloned() {
+            return folder;
+        }
+        self.project_lookups.set(self.project_lookups.get() + 1);
+        let folder = project_folder(policy, project);
+        self.projects
+            .borrow_mut()
+            .insert(project.to_owned(), folder.clone());
+        folder
     }
 
     fn is_me(&self, session_id: &str) -> bool {
@@ -281,7 +304,7 @@ impl Audience {
         else {
             return false;
         };
-        let Some(folder) = project_folder(policy, project) else {
+        let Some(folder) = self.project_folder(policy, project) else {
             return false;
         };
         let mine = |folder: &Path| {
@@ -1197,6 +1220,56 @@ mod audience_tests {
         assert_eq!(
             texts(&Audience::read_with(&home, None, "me", None)),
             vec!["m1", "m2", "m3", "m4", "m5", "m6", "m7"]
+        );
+    }
+
+    #[test]
+    fn each_project_tag_is_looked_up_once_per_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let me_id = Identity::generate("me").unwrap();
+        std::fs::write(
+            home.join("identity.json"),
+            serde_json::to_string(&me_id).unwrap(),
+        )
+        .unwrap();
+        let peer = Identity::generate("peer").unwrap();
+        let mut store = Store::open(&home).unwrap();
+        store.trust(&peer.public(), None, None).unwrap();
+        let roots = dir.path().join("roots");
+        let app = roots.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(roots.join("other-repo")).unwrap();
+        std::fs::write(
+            home.join("policy.json"),
+            json!({ "allowed_peers": [], "max_bytes": 16384, "checkout_roots": [roots] })
+                .to_string(),
+        )
+        .unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        record(&sessions, std::process::id(), "me", &app);
+        let to = me_id.fingerprint().unwrap();
+        for n in 1..=3 {
+            store
+                .receive(&mail(&peer, &to, n, |m| {
+                    m.project = Some("other-repo".into())
+                }))
+                .unwrap();
+        }
+        store
+            .receive(&mail(&peer, &to, 4, |m| m.project = Some("unknown".into())))
+            .unwrap();
+        let audience = Audience::read_with(&home, Some(&sessions), "me", None);
+        let seen = SeenStore::new(&home, "probe").unwrap();
+        let shown = unseen_for(&store, &seen, "me", 100, true, Some(&audience))
+            .unwrap()
+            .len();
+        assert_eq!(
+            (shown, audience.project_lookups()),
+            (1, 2),
+            "three messages tagged other-repo scan the roots once; the unknown tag once more"
         );
     }
 }
