@@ -25,6 +25,7 @@ async fn mailer_serves_when_the_multicast_join_fails() {
             port: 0,
             group: DISCOVERY_GROUP,
             interface: Some(Ipv4Addr::new(192, 0, 2, 1)),
+            bind: Ipv4Addr::LOCALHOST,
         }),
         ..Config::receive_only(home.clone(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
     };
