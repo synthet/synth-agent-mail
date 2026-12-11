@@ -29,6 +29,10 @@ pub struct Discovery {
     pub group: Ipv4Addr,
     /// One IPv4 interface to use instead of every external one.
     pub interface: Option<Ipv4Addr>,
+    /// The address both discovery sockets bind: every interface for the mailer. Tests bind
+    /// 127.0.0.1, so a new test build opens nothing on the network and Windows Firewall has
+    /// nothing to ask about.
+    pub bind: Ipv4Addr,
 }
 
 impl Default for Discovery {
@@ -37,6 +41,7 @@ impl Default for Discovery {
             port: DISCOVERY_PORT,
             group: DISCOVERY_GROUP,
             interface: None,
+            bind: Ipv4Addr::UNSPECIFIED,
         }
     }
 }
@@ -84,7 +89,7 @@ pub fn respond(
 ) -> io::Result<tokio::task::JoinHandle<()>> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, discovery.port)).into())?;
+    socket.bind(&SocketAddr::from((discovery.bind, discovery.port)).into())?;
     socket.set_nonblocking(true)?;
     // Windows applies multicast loopback on the receiving socket and Linux on the sending one, so
     // both sides set it, as TS does.
@@ -147,7 +152,7 @@ pub fn respond(
 /// Sends one query on each interface and collects verified adverts until `timeout`.
 pub async fn query_lan(discovery: Discovery, timeout: Duration) -> io::Result<Vec<Discovered>> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
+    socket.bind(&SocketAddr::from((discovery.bind, 0)).into())?;
     socket.set_nonblocking(true)?;
     socket.set_multicast_loop_v4(true)?;
     socket.set_multicast_ttl_v4(1)?;
@@ -189,4 +194,16 @@ pub async fn query_lan(discovery: Discovery, timeout: Duration) -> io::Result<Ve
         }
     }
     Ok(found.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mailer_binds_discovery_on_every_interface() {
+        let discovery = Discovery::default();
+        assert_eq!(discovery.bind, Ipv4Addr::UNSPECIFIED);
+        assert_eq!(discovery.interface, None);
+    }
 }

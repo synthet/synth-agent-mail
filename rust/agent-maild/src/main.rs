@@ -68,6 +68,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
         port: args.discovery_port,
         group: args.discovery_group,
         interface: args.interface,
+        bind: Ipv4Addr::UNSPECIFIED,
     });
     let mailer = agent_maild::start(agent_maild::Config {
         home: args.home,

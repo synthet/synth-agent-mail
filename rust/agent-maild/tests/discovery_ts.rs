@@ -1,7 +1,8 @@
 //! Discovery against the TypeScript implementation (`dist/peer/discovery.js`), in both directions.
 //!
 //! A test-only multicast group and a free UDP port keep the live tray on 239.255.77.31:47831 out of
-//! it. Homes are temp folders and listeners bind 127.0.0.1. Needs `npm run build` first.
+//! it. Homes are temp folders, and every socket binds and multicasts on 127.0.0.1, so a new test
+//! build opens nothing on the network and raises no firewall prompt. Needs `npm run build` first.
 
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ fn dist_url() -> String {
 }
 
 fn free_udp_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .unwrap()
         .local_addr()
         .unwrap()
@@ -38,7 +39,8 @@ fn discovery(port: u16) -> Discovery {
     Discovery {
         port,
         group: GROUP,
-        interface: None,
+        interface: Some(Ipv4Addr::LOCALHOST),
+        bind: Ipv4Addr::LOCALHOST,
     }
 }
 
@@ -80,7 +82,7 @@ async fn node(script: &str, env: &[(&str, String)]) -> (Child, Value) {
 
 const TS_DISCOVER: &str = r#"
 const { discover } = await import(process.env.DIST + "/peer/discovery.js");
-const peers = await discover({ port: Number(process.env.DPORT), group: process.env.DGROUP, timeoutMs: 1500, tailscale: false });
+const peers = await discover({ port: Number(process.env.DPORT), group: process.env.DGROUP, interface: "127.0.0.1", timeoutMs: 1500, tailscale: false });
 console.log(JSON.stringify(peers.map((p) => ({ fingerprint: p.fingerprint, endpoint: p.endpoint }))));
 "#;
 
@@ -88,7 +90,7 @@ const TS_ADVERTISE: &str = r#"
 const { initIdentity, fingerprint } = await import(process.env.DIST + "/peer/identity.js");
 const { advertise } = await import(process.env.DIST + "/peer/discovery.js");
 const identity = initIdentity(process.env.TS_HOME, "ts-advertiser");
-const stop = await advertise(identity, 47999, { port: Number(process.env.DPORT), group: process.env.DGROUP });
+const stop = await advertise(identity, 47999, { port: Number(process.env.DPORT), group: process.env.DGROUP, interface: "127.0.0.1" });
 console.log(JSON.stringify({ fingerprint: fingerprint(identity) }));
 process.stdin.on("end", async () => { await stop(); process.exit(0); });
 process.stdin.resume();
