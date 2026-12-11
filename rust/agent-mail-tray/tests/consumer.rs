@@ -364,6 +364,91 @@ async fn tagged_mail_runs_in_its_folder_and_the_reply_comes_back_with_the_guards
     );
 }
 
+/// A signed 1.1 message from `from` to `to`, the shape a TS store keeps on disk.
+fn ts_message(from: &Identity, to: &Identity, text: &str) -> mail_core::envelope::Message {
+    use mail_core::envelope::Envelope;
+    use mail_core::send::{local_origin, new_uuid};
+    Message {
+        id: new_uuid(),
+        conversation_id: new_uuid(),
+        sender: from.fingerprint().unwrap(),
+        recipient: to.fingerprint().unwrap(),
+        text: text.into(),
+        created_at: mail_core::store::now_ms(),
+        origin: local_origin(),
+        agent: None,
+        to_session: None,
+        hop: None,
+        auto_reply: None,
+        in_reply_to: None,
+        project: None,
+        checkout: None,
+        intent: None,
+        signature: String::new(),
+    }
+    .sign(from, Envelope::V1_1)
+    .unwrap()
+}
+
+#[test]
+fn mail_migrated_into_a_home_whose_consumer_ran_is_backlog() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("bob");
+    std::fs::create_dir_all(&home).unwrap();
+    let (alice, bob) = (
+        Identity::generate("alice").unwrap(),
+        Identity::generate("bob").unwrap(),
+    );
+    std::fs::write(
+        home.join("identity.json"),
+        serde_json::to_string(&bob).unwrap(),
+    )
+    .unwrap();
+    let alice_fp = alice.fingerprint().unwrap();
+    // A listed peer with nothing configured: any message that reaches decide() logs a skip.
+    std::fs::write(home.join("policy.json"), json!({
+        "allowed_peers": ["alice"], "max_bytes": 16384,
+        "dispatch": { "enabled": true, "limits": { "per_peer_per_minute": 10 }, "peers": { alice_fp: {} } }
+    }).to_string()).unwrap();
+    Store::open(&home)
+        .unwrap()
+        .trust(&alice.public(), None, None)
+        .unwrap();
+
+    let runners = default_runners();
+    let mut rate = RateWindow::default();
+    let mut pass = || tick_in(&home, &mut rate, &runners, None).unwrap();
+    assert!(pass().is_empty(), "the first pass records an empty backlog");
+    assert!(Store::open(&home).unwrap().consumer_started().unwrap());
+
+    // A TS store with weeks-old inbox mail, imported after the consumer started.
+    let ts = dir.path().join("ts");
+    std::fs::create_dir_all(ts.join("inbox")).unwrap();
+    for (i, text) in ["old question", "older question"].iter().enumerate() {
+        std::fs::write(
+            ts.join("inbox").join(format!("{i}.json")),
+            ts_message(&alice, &bob, text).json(),
+        )
+        .unwrap();
+    }
+    let report = mail_core::migrate::import_json_store(&ts, &Store::open(&home).unwrap()).unwrap();
+    assert_eq!(report.inbox.imported, 2);
+    assert_eq!(inbox(&home).len(), 2);
+
+    assert!(pass().is_empty(), "migrated mail never reaches decide()");
+    assert!(Store::open(&home)
+        .unwrap()
+        .recent_runs(10)
+        .unwrap()
+        .is_empty());
+
+    // Mail that arrives the normal way after the import is still new.
+    let fresh = ts_message(&alice, &bob, "new question");
+    Store::open(&home).unwrap().receive(&fresh).unwrap();
+    let records = pass();
+    assert_eq!(records.len(), 1, "{records:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_running_consumer_handles_new_mail_within_two_seconds() {
     let dir = tempfile::tempdir().unwrap();

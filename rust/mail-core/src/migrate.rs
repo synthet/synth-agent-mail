@@ -62,8 +62,17 @@ pub fn import_json_store(from: &Path, store: &Store) -> Result<MigrationReport> 
             endpoint: contact.endpoint,
         })
     })?;
+    // Once the consumer has run, its backlog marker is spent: imported mail would look new and be
+    // answered. Mark each imported message handled instead; mail the consumer hasn't seen yet
+    // (received over the network) is left alone.
+    let consumer_ran = store.consumer_started()?;
     each(from, "inbox", &mut report.inbox, |text| {
-        store.import_inbox(&signed(text)?)
+        let message = signed(text)?;
+        let imported = store.import_inbox(&message)?;
+        if imported && consumer_ran {
+            store.mark_handled(&message.sender, &message.id)?;
+        }
+        Ok(imported)
     })?;
     each(from, "acked", &mut report.acked, |text| {
         let ack: JsonAck = serde_json::from_str(text)?;
