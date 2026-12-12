@@ -81,6 +81,10 @@ built in Rust, and the MCP server becomes a native CLI.
         text only.
    - A runner that is not installed, not logged in or rate-limited falls through to the next. A
      timeout kills the process tree.
+   - (2026-12-12) Every `claude -p` the tray starts, the responder and the relay, sets
+     `AGENT_MAIL_NO_INJECT=1`. A headless run still runs the user's hooks, so without it the inject
+     hook put up to five other unseen messages into the run's context. The `hook inject` and plain
+     `digest` commands print nothing while the variable is non-empty.
 8. **Replies are bound to the run.**
    - Each run gets a row in `runs`, a random token and a run folder holding `request.md` (the remote
      text inside `<untrusted-remote-message>`) and `reply.md`.

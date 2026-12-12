@@ -128,6 +128,8 @@ pub fn relay(
             process.env_remove(&key);
         }
     }
+    // The user's hooks still run in `claude -p`; this keeps peer mail out of the relay's context.
+    process.env(mail_core::runs::NO_INJECT_ENV, "1");
     // ...except the config folder the tray read the sessions from, so the relay sees the same ones.
     if let Some(config) = claude_config {
         process.env("CLAUDE_CONFIG_DIR", config);

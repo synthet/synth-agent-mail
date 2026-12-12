@@ -23,7 +23,7 @@ process.stdin.on("end", () => {
   fs.appendFileSync(path.join(__dirname, "calls.jsonl"), JSON.stringify({
     args: process.argv.slice(2), cwd: process.cwd(),
     claude_env: Object.keys(process.env).filter((k) => k.toUpperCase().startsWith("CLAUDE")),
-    run_id: process.env.AGENT_MAIL_RUN_ID, tags: (prompt.match(/<\/untrusted-remote-message>/g) || []).length,
+    run_id: process.env.AGENT_MAIL_RUN_ID, no_inject: process.env.AGENT_MAIL_NO_INJECT, tags: (prompt.match(/<\/untrusted-remote-message>/g) || []).length,
   }) + "\n");
   if (!prompt.includes("STDOUT-ONLY")) fs.writeFileSync(process.env.AGENT_MAIL_REPLY_FILE, "answer from reply.md\n");
   const reply = prompt.includes("EMPTY-STDOUT") ? "" : "answer from stdout";
@@ -309,6 +309,10 @@ async fn tagged_mail_runs_in_its_folder_and_the_reply_comes_back_with_the_guards
         assert_eq!(
             call["tags"], 1,
             "remote text sits inside exactly one untrusted tag"
+        );
+        assert_eq!(
+            call["no_inject"], "1",
+            "the run's hooks inject no other mail"
         );
     }
 
