@@ -280,7 +280,7 @@ fn policy_error(error: impl std::fmt::Display) -> String {
     match field {
         Some(field) => format!(
             "policy.json has a field this build does not know: `{field}`. This is agent-mail {}, probably older than the policy; restart this session or its MCP server so it runs the installed build.",
-            env!("CARGO_PKG_VERSION")
+            crate::build_info::version(env!("CARGO_PKG_VERSION"))
         ),
         None => format!("Invalid policy.json: {text}"),
     }
@@ -421,6 +421,12 @@ mod tests {
         let check = |error: String| {
             assert!(error.contains("older"), "{error}");
             assert!(error.contains(env!("CARGO_PKG_VERSION")), "{error}");
+            // The same build identity `--version` prints, so an old build is told apart (af-munzz).
+            assert!(
+                error.contains(&crate::build_info::version(env!("CARGO_PKG_VERSION"))),
+                "{error}"
+            );
+            assert!(error.contains(crate::build_info::BUILD), "{error}");
             assert!(error.to_lowercase().contains("restart"), "{error}");
             assert!(error.contains("`future_switch`"), "{error}");
             assert!(!error.contains("Invalid policy.json"), "{error}");
