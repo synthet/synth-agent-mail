@@ -15,7 +15,9 @@ const STARTED_KEY: &str = "consumer_started";
 
 /// Set to `1` on every `claude -p` the tray starts (the responder and the relay). A headless run
 /// still runs the user's hooks, so without it the inject hook would put other threads' unseen mail
-/// into that run's context. The agent-mail hooks print nothing while it is set to a non-empty value.
+/// into that run's context. While it is non-empty, `hook inject` prints nothing and the plain
+/// `digest` prints an empty list. `hook gate`, `hook ledger` and `digest --unseen` are unchanged.
+/// Other launchers (the agent-swarm judges) set it too, so the name and meaning are a contract.
 pub const NO_INJECT_ENV: &str = "AGENT_MAIL_NO_INJECT";
 
 /// Whether this process runs under a tray-started headless run (`NO_INJECT_ENV` non-empty).

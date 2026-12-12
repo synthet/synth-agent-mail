@@ -76,6 +76,11 @@ fn policy(home: &Path, peer: &str, roots: &Path, relay: bool, claude: &Path) {
 
 #[test]
 fn with_the_pipe_off_the_relay_messages_the_checkout_session_and_only_when_enabled() {
+    // An inherited marker would let the stub see "1" even if the tray stopped setting it.
+    assert!(
+        std::env::var_os("AGENT_MAIL_NO_INJECT").is_none(),
+        "run this test without AGENT_MAIL_NO_INJECT in the environment"
+    );
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("bob");
     std::fs::create_dir_all(&home).unwrap();

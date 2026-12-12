@@ -221,14 +221,6 @@ fn a_tray_started_run_gets_no_injected_mail_and_no_seen_file() {
             String::from_utf8_lossy(&out.stdout)
         );
     }
-    let digest = pc.run_env(&["digest", "--session", "claude"], "", &marker);
-    assert!(digest.status.success());
-    let digest: Value = serde_json::from_slice(&digest.stdout).unwrap();
-    assert_eq!(
-        digest["messages"],
-        json!([]),
-        "the digest hook lists nothing either"
-    );
     let sessions = pc.home.join("sessions");
     let seen_files = std::fs::read_dir(&sessions)
         .map(|entries| entries.count())
@@ -250,6 +242,48 @@ fn a_tray_started_run_gets_no_injected_mail_and_no_seen_file() {
         &[("AGENT_MAIL_NO_INJECT", "")],
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("MAIL-FOR-ANOTHER-THREAD"));
+}
+
+/// The plain digest the hooks run lists same-PC mail for a registered session, and nothing at all
+/// under the marker.
+#[test]
+fn a_tray_started_run_gets_an_empty_plain_digest() {
+    let pc = pc();
+    pc.json(&["register", "--session", "main"], "");
+    let rev = pc.json(&["register", "--session", "rev"], "")["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    pc.json(
+        &[
+            "publish",
+            &rev,
+            "--session",
+            "main",
+            "--text",
+            "local note",
+            "--subject",
+            "LOCAL-SUBJECT",
+        ],
+        "",
+    );
+    let plain = pc.json(&["digest", "--session", "rev"], "");
+    assert_eq!(
+        plain["messages"][0]["subject"], "LOCAL-SUBJECT",
+        "without the marker the digest lists the message: {plain}"
+    );
+    let marked = pc.run_env(
+        &["digest", "--session", "rev"],
+        "",
+        &[("AGENT_MAIL_NO_INJECT", "1")],
+    );
+    assert!(marked.status.success());
+    let marked: Value = serde_json::from_slice(&marked.stdout).unwrap();
+    assert_eq!(
+        marked,
+        json!({ "ok": true, "untrusted": true, "messages": [] }),
+        "under the marker the digest is empty"
+    );
 }
 
 #[test]
