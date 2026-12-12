@@ -13,6 +13,16 @@ use crate::store::{db, now_ms, Store};
 
 const STARTED_KEY: &str = "consumer_started";
 
+/// Set to `1` on every `claude -p` the tray starts (the responder and the relay). A headless run
+/// still runs the user's hooks, so without it the inject hook would put other threads' unseen mail
+/// into that run's context. The agent-mail hooks print nothing while it is set to a non-empty value.
+pub const NO_INJECT_ENV: &str = "AGENT_MAIL_NO_INJECT";
+
+/// Whether this process runs under a tray-started headless run (`NO_INJECT_ENV` non-empty).
+pub fn in_tray_run() -> bool {
+    std::env::var_os(NO_INJECT_ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// The message a run answers, once its token has been checked (AC-15).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunMessage {

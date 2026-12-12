@@ -4,6 +4,10 @@ All notable changes to this project are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Headless runs the tray starts (the dispatch responder and the relay) no longer get other threads' peer mail. `claude -p` still runs the user's hooks, so the inject hook added up to five unseen messages to each run's context, where an automatic reply could quote them. The tray now sets `AGENT_MAIL_NO_INJECT=1`, and `hook inject` and the plain `digest` print nothing while it is set.
+
 ## [0.4.0] — 2026-11-17
 
 ### Added

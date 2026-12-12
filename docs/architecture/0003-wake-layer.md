@@ -125,7 +125,10 @@ Each phase is one or two PRs. Their issues are opened from this ADR once it is a
 
 - **Re-pinning peers to Tailscale MagicDNS names.** Not every PC runs Tailscale. Endpoint auto-refresh is the fix for stale addresses.
 - **Claude channels.** They are a research preview and need a development flag on every launch.
-  Revisit when they are stable.
+  Revisit when they are stable. Re-checked 2026-12-12: still a research preview; a server not on the
+  allowlist still needs `--dangerously-load-development-channels`, which only works interactively;
+  delivery is not acknowledged; permission relay would let anyone who can write to the channel
+  approve tool calls, so an agent-mail channel must never declare it.
 - **Per-session signing sub-keys.** Session tags under the host key are enough for a single owner.
 
 ## Open questions

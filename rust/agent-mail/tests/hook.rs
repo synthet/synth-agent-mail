@@ -84,15 +84,27 @@ impl Pc {
     }
 
     fn run(&self, args: &[&str], stdin: &str) -> Output {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agent-mail"))
+        self.run_env(args, stdin, &[])
+    }
+
+    /// `run` with extra environment variables set for the child.
+    fn run_env(&self, args: &[&str], stdin: &str, vars: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent-mail"));
+        command
             .arg("--home")
             .arg(&self.home)
             .args(args)
             .env_remove("AGENT_MAIL_SESSION")
+            // A test run inside a tray-started run must not inherit its marker.
+            .env_remove("AGENT_MAIL_NO_INJECT")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CLAUDE_PID")
             // Claude Code's session records come from an empty folder, never the real ~/.claude/sessions.
-            .env("CLAUDE_CONFIG_DIR", empty_claude_config())
+            .env("CLAUDE_CONFIG_DIR", empty_claude_config());
+        for (key, value) in vars {
+            command.env(key, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -181,6 +193,63 @@ fn user_prompt_submit_injects_unseen_mail_once_and_stop_blocks_once() {
     );
     // Seen is not read: the inbox still lists both until ack.
     assert_eq!(pc.json(&["inbox"], "").as_array().unwrap().len(), 2);
+}
+
+/// A `claude -p` the tray starts (responder or relay) runs the user's hooks too. It sets
+/// AGENT_MAIL_NO_INJECT, so other threads' mail never reaches that run's context.
+#[test]
+fn a_tray_started_run_gets_no_injected_mail_and_no_seen_file() {
+    let pc = pc();
+    pc.deliver("MAIL-FOR-ANOTHER-THREAD");
+    let marker = [("AGENT_MAIL_NO_INJECT", "1")];
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        let input = json!({ "session_id": "headless-run" }).to_string();
+        let out = pc.run_env(
+            &["hook", "inject", "--event", event, "--harness", "claude"],
+            &input,
+            &marker,
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{event}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let digest = pc.run_env(&["digest", "--session", "claude"], "", &marker);
+    assert!(digest.status.success());
+    let digest: Value = serde_json::from_slice(&digest.stdout).unwrap();
+    assert_eq!(
+        digest["messages"],
+        json!([]),
+        "the digest hook lists nothing either"
+    );
+    let sessions = pc.home.join("sessions");
+    let seen_files = std::fs::read_dir(&sessions)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(seen_files, 0, "a skipped hook records nothing as seen");
+
+    // An empty marker counts as unset, and a normal session still gets its mail.
+    let input = json!({ "session_id": "headless-run" }).to_string();
+    let out = pc.run_env(
+        &[
+            "hook",
+            "inject",
+            "--event",
+            "UserPromptSubmit",
+            "--harness",
+            "claude",
+        ],
+        &input,
+        &[("AGENT_MAIL_NO_INJECT", "")],
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("MAIL-FOR-ANOTHER-THREAD"));
 }
 
 #[test]

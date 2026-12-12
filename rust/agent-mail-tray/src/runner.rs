@@ -131,7 +131,9 @@ impl Runner for ClaudeRunner {
             .env("AGENT_MAIL_RUN_ID", &request.run_id)
             .env("AGENT_MAIL_REPLY_FILE", &request.reply_file)
             .env("AGENT_MAIL_RUN_TOKEN", &request.run_token)
-            .env("AGENT_MAIL_HOME", &request.home);
+            .env("AGENT_MAIL_HOME", &request.home)
+            // The user's hooks still run in `claude -p`; this keeps other threads' mail out.
+            .env(mail_core::runs::NO_INJECT_ENV, "1");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

@@ -552,6 +552,9 @@ fn run(home: &Path, command: Command) -> Result<ExitCode, Failure> {
                         &json!({ "ok": true, "untrusted": true, "session": session, "messages": messages }),
                     );
                 }
+            } else if mail_core::runs::in_tray_run() {
+                // The digest hooks run inside tray-started headless runs too; show them nothing.
+                print(&json!({ "ok": true, "untrusted": true, "messages": [] }));
             } else {
                 let session = session.unwrap_or_else(|| "cli".into());
                 match Store::open_existing(home).and_then(|store| store.local_digest(&session, 5)) {
@@ -714,6 +717,8 @@ fn run_hook(home: &Path, verb: &str, event: Option<String>, harness: Option<&str
                 eprintln!("agent-mail hook ledger: {error}");
             }
         }
+        // A tray-started headless run: other threads' mail stays out of its context.
+        "inject" if mail_core::runs::in_tray_run() => {}
         "inject" => {
             let input = hook::HookInput::parse(raw);
             let event = event
