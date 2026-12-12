@@ -84,8 +84,11 @@ built in Rust, and the MCP server becomes a native CLI.
      timeout kills the process tree.
    - (2026-12-12) Every `claude -p` the tray starts, the responder and the relay, sets
      `AGENT_MAIL_NO_INJECT=1`. A headless run still runs the user's hooks, so without it the inject
-     hook put up to five other unseen messages into the run's context. The `hook inject` and plain
-     `digest` commands print nothing while the variable is non-empty.
+     hook put up to five other unseen messages per hook event into the run's context. While the
+     variable is non-empty, `hook inject` prints nothing and the plain `digest` prints an empty
+     list; `hook gate`, `hook ledger` and `digest --unseen` are unchanged. The name and meaning
+     are a contract: other launchers, such as the agent-swarm judges, set it too. The TypeScript
+     hooks (`plugin/`, `dist/cli.js`) don't check it, so a PC still running them is not covered.
 8. **Replies are bound to the run.**
    - Each run gets a row in `runs`, a random token and a run folder holding `request.md` (the remote
      text inside `<untrusted-remote-message>`) and `reply.md`.

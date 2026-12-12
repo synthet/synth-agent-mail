@@ -109,6 +109,11 @@ fn send(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tagged_mail_runs_in_its_folder_and_the_reply_comes_back_with_the_guards_holding() {
+    // An inherited marker would let the stub see "1" even if the tray stopped setting it.
+    assert!(
+        std::env::var_os("AGENT_MAIL_NO_INJECT").is_none(),
+        "run this test without AGENT_MAIL_NO_INJECT in the environment"
+    );
     let dir = tempfile::tempdir().unwrap();
     let (alice, bob) = (pc(dir.path(), "alice").await, pc(dir.path(), "bob").await);
     pin(&alice, &bob, bob._mailer.port);
