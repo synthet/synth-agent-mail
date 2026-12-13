@@ -18,6 +18,9 @@ codex-session-*.md
 /.claude/settings.local.json
 /.agents/mcp_config.json
 
+# Editor workspace files stay local
+*.code-workspace
+
 # Local scratch and machine-local Codex config
 /tmp-*
 /.codex/config.toml
