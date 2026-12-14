@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::live::ClaudeSession;
-use crate::runner::{run_with_timeout, Spawned};
+use crate::runner::{run_with_timeout, set_claude_key, Spawned};
 
 pub const RELAY_TOOLS: [&str; 3] = ["ListAgents", "SendMessage", "ToolSearch"];
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -99,6 +99,7 @@ pub fn args(budget_usd: f64) -> Vec<String> {
 }
 
 /// Runs the relay and returns the ledger outcome. `no_target` means no process was started.
+#[allow(clippy::too_many_arguments)]
 pub fn relay(
     command: &Path,
     addressee: &Addressee<'_>,
@@ -107,6 +108,7 @@ pub fn relay(
     budget_usd: f64,
     workdir: &Path,
     claude_config: Option<&Path>,
+    env_file: Option<&Path>,
 ) -> String {
     let Some(address) = address(addressee, live) else {
         return "no_target".into();
@@ -134,6 +136,7 @@ pub fn relay(
     if let Some(config) = claude_config {
         process.env("CLAUDE_CONFIG_DIR", config);
     }
+    set_claude_key(&mut process, env_file);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -358,7 +361,8 @@ mod tests {
         let script = dir.join("claude-stub.cmd");
         std::fs::write(
             &script,
-            format!("@echo off\r\necho %* > \"{}\"\r\necho config=%CLAUDE_CONFIG_DIR% >> \"{}\"\r\nmore >> \"{}\"\r\necho {{\"type\":\"result\"}}\r\n", marker.display(),
+            format!("@echo off\r\necho %* > \"{}\"\r\necho config=%CLAUDE_CONFIG_DIR% >> \"{}\"\r\necho key=%ANTHROPIC_API_KEY% >> \"{}\"\r\nmore >> \"{}\"\r\necho {{\"type\":\"result\"}}\r\n", marker.display(),
+                marker.display(),
                 marker.display(),
                 marker.display()
             ),
@@ -386,12 +390,15 @@ mod tests {
                     "n",
                     0.25,
                     dir.path(),
+                    None,
                     None
                 ),
                 "no_target"
             );
             assert!(!marker.exists(), "no run for {name}");
         }
+        let env_file = dir.path().join("keys.env");
+        std::fs::write(&env_file, "ANTHROPIC_API_KEY=relay-key\n").unwrap();
         let outcome = relay(
             &command,
             &Addressee::Session(&live[0]),
@@ -400,6 +407,7 @@ mod tests {
             0.25,
             dir.path(),
             Some(&dir.path().join("claude-config")),
+            Some(&env_file),
         );
         assert_eq!(outcome, "relayed");
         let seen = std::fs::read_to_string(&marker).unwrap();
@@ -413,6 +421,11 @@ mod tests {
             seen.contains("claude-config"),
             "the relay reads sessions from the tray's config folder: {seen}"
         );
+        assert!(seen.contains("key=relay-key"), "the env file key: {seen}");
+        assert!(
+            !seen.lines().next().unwrap().contains("relay-key"),
+            "never on the command line"
+        );
         let missing = relay(
             Path::new("no-such-claude-binary"),
             &Addressee::Name("solo"),
@@ -420,6 +433,7 @@ mod tests {
             "n",
             0.25,
             dir.path(),
+            None,
             None,
         );
         assert_eq!(missing, "not_installed");

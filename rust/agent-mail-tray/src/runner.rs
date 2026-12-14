@@ -62,6 +62,19 @@ pub trait Runner: Send + Sync {
 pub struct ClaudeRunner {
     /// `claude` on PATH unless `dispatch.claude_command` names an absolute path.
     pub command: PathBuf,
+    /// `dispatch.claude_env_file`: where the run's `ANTHROPIC_API_KEY` comes from, if anywhere.
+    pub env_file: Option<PathBuf>,
+}
+
+/// Gives a headless `claude` the `ANTHROPIC_API_KEY` from `dispatch.claude_env_file`, read now so a
+/// rotated key needs no restart. With no file or no key the environment is left alone, so the run
+/// uses whatever the tray inherited (normally the logged-in account). The key goes only into the
+/// child's environment, never into args or logs.
+pub fn set_claude_key(command: &mut Command, env_file: Option<&Path>) {
+    const KEY: &str = "ANTHROPIC_API_KEY";
+    if let Some(key) = env_file.and_then(|path| mail_core::dispatch::env_file_value(path, KEY)) {
+        command.env(KEY, key);
+    }
 }
 
 const READ_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
@@ -127,6 +140,7 @@ impl Runner for ClaudeRunner {
                 command.env_remove(&key);
             }
         }
+        set_claude_key(&mut command, self.env_file.as_deref());
         command
             .env("AGENT_MAIL_RUN_ID", &request.run_id)
             .env("AGENT_MAIL_REPLY_FILE", &request.reply_file)
@@ -501,9 +515,76 @@ mod tests {
     fn a_missing_command_is_not_installed() {
         let runner = ClaudeRunner {
             command: PathBuf::from("definitely-not-a-real-command-xyz"),
+            env_file: None,
         };
         let mut request = request();
         request.workspace = std::env::temp_dir();
         assert_eq!(runner.run(&request).outcome, "not_installed");
+    }
+
+    fn key_in(command: &Command) -> Option<Option<String>> {
+        command
+            .get_envs()
+            .find(|(name, _)| *name == "ANTHROPIC_API_KEY")
+            .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn the_env_file_key_wins_and_no_key_leaves_the_environment_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let with_key = dir.path().join("with.env");
+        std::fs::write(&with_key, "OTHER=1\r\nANTHROPIC_API_KEY=\"file-key\"\r\n").unwrap();
+        let without_key = dir.path().join("without.env");
+        std::fs::write(&without_key, "OTHER=1\n").unwrap();
+
+        let mut command = Command::new("claude");
+        command.env("ANTHROPIC_API_KEY", "inherited");
+        set_claude_key(&mut command, Some(&with_key));
+        assert_eq!(
+            key_in(&command),
+            Some(Some("file-key".into())),
+            "the file wins"
+        );
+
+        for env_file in [
+            None,
+            Some(without_key.as_path()),
+            Some(&dir.path().join("gone.env")),
+        ] {
+            let mut command = Command::new("claude");
+            set_claude_key(&mut command, env_file);
+            assert_eq!(key_in(&command), None, "untouched for {env_file:?}");
+        }
+        let args = ClaudeRunner::args(&request());
+        assert!(!args.iter().any(|a| a.contains("file-key")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_run_hands_the_file_key_to_claude_in_its_environment_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_file = dir.path().join("keys.env");
+        std::fs::write(&env_file, "ANTHROPIC_API_KEY=file-key\n").unwrap();
+        let marker = dir.path().join("seen.txt");
+        let stub = dir.path().join("claude-stub.cmd");
+        std::fs::write(
+            &stub,
+            format!(
+                "@echo off\r\necho args=%* > \"{0}\"\r\necho key=%ANTHROPIC_API_KEY% >> \"{0}\"\r\necho {{\"type\":\"result\"}}\r\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let runner = ClaudeRunner {
+            command: stub,
+            env_file: Some(env_file),
+        };
+        let mut request = request();
+        request.workspace = dir.path().to_path_buf();
+        runner.run(&request);
+        let seen = std::fs::read_to_string(&marker).unwrap();
+        assert!(seen.contains("key=file-key"), "{seen}");
+        let args_line = seen.lines().next().unwrap();
+        assert!(!args_line.contains("file-key"), "{args_line}");
     }
 }
