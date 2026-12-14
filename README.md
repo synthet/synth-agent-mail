@@ -21,7 +21,7 @@ PC A  listen :47832          PC B  mcp (stdio) :47832
 
 Changing a LAN or Tailscale address does not require pairing again. The pinned fingerprint stays the same.
 
-## Set up each PC
+## Quick start: set up each PC
 
 ```powershell
 npm install
