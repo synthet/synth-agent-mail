@@ -151,6 +151,10 @@ pub struct DispatchPolicy {
     pub claude_command: Option<PathBuf>,
     #[serde(default)]
     pub swarm_command: Option<PathBuf>,
+    /// Optional env file (absolute) whose `ANTHROPIC_API_KEY` headless `claude` runs get, so they
+    /// bill an API key while interactive sessions stay on the logged-in account. Read per run.
+    #[serde(default)]
+    pub claude_env_file: Option<PathBuf>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]
@@ -189,9 +193,13 @@ impl DispatchPolicy {
         if !(limits.budget_usd > 0.0 && limits.budget_usd <= 5.0) {
             return Err("dispatch.limits.budget_usd must be above 0 and at most 5".into());
         }
-        for path in [&policy.claude_command, &policy.swarm_command]
-            .into_iter()
-            .flatten()
+        for path in [
+            &policy.claude_command,
+            &policy.swarm_command,
+            &policy.claude_env_file,
+        ]
+        .into_iter()
+        .flatten()
         {
             if !path.is_absolute() {
                 return Err(format!(
@@ -722,10 +730,80 @@ pub fn append_ledger(home: &Path, line: &str) -> std::io::Result<()> {
     writeln!(file, "{line}")
 }
 
+/// The value of `name` in dotenv-style `text`: `#` lines skipped, an `export ` prefix and one pair
+/// of matching quotes stripped, CRLF handled. An empty value counts as none.
+pub fn env_text_value(text: &str, name: &str) -> Option<String> {
+    for raw in text.lines() {
+        let line = raw.trim();
+        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        let Some(value) = line
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('='))
+        else {
+            continue;
+        };
+        let value = value.trim();
+        let value = ['"', '\'']
+            .iter()
+            .find_map(|q| value.strip_prefix(*q).and_then(|v| v.strip_suffix(*q)))
+            .unwrap_or(value);
+        return (!value.is_empty()).then(|| value.to_owned());
+    }
+    None
+}
+
+/// [`env_text_value`] of a file; a missing or unreadable file counts as none.
+pub fn env_file_value(path: &Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| env_text_value(&text, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::envelope::Origin;
+
+    #[test]
+    fn env_text_value_follows_dotenv_rules() {
+        let key = "ANTHROPIC_API_KEY";
+        assert_eq!(
+            env_text_value("ANTHROPIC_API_KEY=abc", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_text_value("ANTHROPIC_API_KEY=\"abc\"", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_text_value("OTHER=1\r\nexport ANTHROPIC_API_KEY='abc'\r\n", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(env_text_value("# ANTHROPIC_API_KEY=x\nOTHER=y", key), None);
+        assert_eq!(
+            env_text_value("ANTHROPIC_API_KEY=", key),
+            None,
+            "empty is none"
+        );
+        assert_eq!(
+            env_text_value("ANTHROPIC_API_KEY_OLD=x", key),
+            None,
+            "whole name only"
+        );
+        assert_eq!(
+            env_text_value("ANTHROPIC_API_KEY=a\nANTHROPIC_API_KEY=b", key).as_deref(),
+            Some("a")
+        );
+        assert_eq!(env_file_value(Path::new("no-such-env-file"), key), None);
+    }
+
+    #[test]
+    fn claude_env_file_must_be_absolute() {
+        assert!(DispatchPolicy::parse(&json!({ "claude_env_file": "keys.env" })).is_err());
+        let absolute = std::env::temp_dir().join("keys.env");
+        let policy = DispatchPolicy::parse(&json!({ "claude_env_file": absolute })).unwrap();
+        assert_eq!(policy.claude_env_file, Some(absolute));
+    }
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 

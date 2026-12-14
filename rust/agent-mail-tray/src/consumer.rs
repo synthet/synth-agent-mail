@@ -70,6 +70,7 @@ pub fn default_runners() -> RunnerFactory {
                 .claude_command
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("claude")),
+            env_file: dispatch.claude_env_file.clone(),
         }) as Box<dyn Runner>
     })
 }
@@ -248,6 +249,7 @@ pub fn tick_in(
                             crate::relay::default_config().as_deref(),
                         )
                         .as_deref(),
+                        dispatch.claude_env_file.as_deref(),
                     )
                 };
                 let outcome = match &target {

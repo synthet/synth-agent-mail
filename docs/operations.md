@@ -69,6 +69,7 @@ Prerequisites:
 - A Claude wake needs the target session started with `claude --name <destination>`; `claude agents --json` must show exactly one session with that name.
 - A Codex wake uses `codex queue --resume`, which needs Codex CLI 0.166 or later. On older builds the wake fails and a toast is shown instead.
 - The responder needs `swarm_command` set to a built `synthet-agent-swarm` (its `run --request -` command). Enabling it sends that peer's message text to the responder harness's provider.
+- Optional, Rust tray only: `dispatch.claude_env_file` names an absolute dotenv-style file. If it has an `ANTHROPIC_API_KEY` line, the tray's headless `claude` runs (the dispatch runner and the relay) get that key in their environment, so they bill the API key while interactive sessions stay on the logged-in account. The tray reads the file on every run, so a rotated key needs no restart, and reads only that one line. Without the file or the key, runs use whatever the tray inherited, normally the logged-in account. The key never goes on the command line, in logs or in the ledger.
 
 To stop it, set `"enabled": false` in the `dispatch` section. That takes effect on the next poll, without restarting the task. To remove it, run `schtasks /Delete /TN "agent-mail dispatch"`. Only one instance runs, through `dispatch.lock`; a lock left by a dead process is replaced.
 
