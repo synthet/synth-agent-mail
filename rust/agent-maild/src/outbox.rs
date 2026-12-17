@@ -292,8 +292,9 @@ impl Outbox {
         Ok(())
     }
 
-    /// Which envelope this peer accepts. Only a definite answer (404 or a 2xx body) counts and is
-    /// cached. `None` means unknown: no endpoint answered, or only with another status.
+    /// Which envelope this peer accepts. Only a definite answer (404, or a 2xx body with an `envelope`
+    /// list of strings) counts and is cached. `None` means unknown: no endpoint answered, or only
+    /// with another status or an unreadable body.
     async fn capabilities(&self, fp: &str, endpoints: &[String]) -> Option<Envelope> {
         if let Some((at, accept)) = self.capabilities.lock().expect("capability cache").get(fp) {
             if at.elapsed() < CAPABILITY_TTL {
@@ -314,11 +315,15 @@ impl Outbox {
                 let Some(body) = read_limited(&mut response).await else {
                     continue;
                 };
-                let versions: Vec<String> = serde_json::from_slice::<Value>(&body)
+                // A body without a readable `envelope` list (a proxy, another service on the port)
+                // says nothing about this peer, so it is unknown like a 5xx, not a 1.0 answer.
+                let Some(versions) = serde_json::from_slice::<Value>(&body)
                     .ok()
                     .and_then(|value| value.get("envelope").cloned())
-                    .and_then(|value| serde_json::from_value(value).ok())
-                    .unwrap_or_default();
+                    .and_then(|value| serde_json::from_value::<Vec<String>>(value).ok())
+                else {
+                    continue;
+                };
                 Envelope::accepted_by(&versions)
             } else {
                 continue;

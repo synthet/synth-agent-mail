@@ -735,10 +735,42 @@ async fn a_server_error_from_capabilities_is_not_a_1_0_peer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_2xx_from_capabilities_is_not_a_1_0_peer() {
+    for answer in [
+        ("200 OK", "<html>proxy</html>"),
+        ("200 OK", "{}"),
+        ("200 OK", r#"{"envelope":"agent-mail/1.2"}"#),
+        ("200 OK", r#"{"envelope":[1,2]}"#),
+    ] {
+        let p = pair().await;
+        let port = move_bob_to_a_closed_port(&p);
+        front(port, p.bob_mailer.port, Some(answer));
+        let _alice_mailer = mailer(&p.alice, true).await;
+        let queued = send_tagged(&p).await;
+        assert_eq!(queued.code, 2, "{answer:?}: {} {}", queued.out, queued.err);
+        let rows = mail_core::store::Store::open(&p.alice)
+            .unwrap()
+            .due_outbox(u64::MAX >> 1, 10)
+            .unwrap();
+        assert_eq!(
+            rows[0].message.project.as_deref(),
+            Some("demo"),
+            "{answer:?}"
+        );
+        assert!(
+            rows[0].message.signature.is_empty(),
+            "{answer:?}: not signed yet"
+        );
+        assert_eq!(cli(&p.bob, &["inbox"]).await.out, json!([]), "{answer:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_definite_1_0_answer_still_downgrades() {
     for answer in [
         ("404 Not Found", ""),
         ("200 OK", r#"{"envelope":["agent-mail/1"]}"#),
+        ("200 OK", r#"{"envelope":[]}"#),
     ] {
         let p = pair().await;
         let port = move_bob_to_a_closed_port(&p);
