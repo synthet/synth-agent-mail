@@ -48,7 +48,8 @@ built in Rust, and the MCP server becomes a native CLI.
 
    Envelope 1.2 adds one optional signed field, `project`. The mailer advertises it at
    `/capabilities` and drops it for a peer that does not list 1.2, reporting `envelope_downgraded`,
-   the same as the 1.1 path in ADR 0003.
+   the same as the 1.1 path in ADR 0003. Only a definite answer (404 or a version list) downgrades;
+   while the peer is unreachable the message stays queued and unsigned with its fields.
 4. **The tray is the consumer.** This supersedes ADR 0004 decision 1, which set up a separate
    `dispatch` process.
    - The consumer runs inside the tray, still apart from the receiver, so a slow or crashed consumer

@@ -613,6 +613,146 @@ async fn rust_delivers_to_a_typescript_peer_and_drops_the_project_tag() {
     );
 }
 
+/// Listens on `port` in front of a mailer: answers `GET /capabilities` with `capabilities` (a status
+/// line and a body) when given, and passes everything else through.
+fn front(port: u16, mailer_port: u16, capabilities: Option<(&'static str, &'static str)>) {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            std::thread::spawn(move || {
+                let mut head = [0u8; 4096];
+                let read = client.read(&mut head).unwrap_or(0);
+                if let (Some((status, body)), true) =
+                    (capabilities, head.starts_with(b"GET /capabilities"))
+                {
+                    let length = body.len();
+                    let _ = write!(
+                        client,
+                        "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
+                    );
+                    return;
+                }
+                let mut mailer = TcpStream::connect((Ipv4Addr::LOCALHOST, mailer_port)).unwrap();
+                mailer.write_all(&head[..read]).unwrap();
+                let (mut from, mut to) = (client.try_clone().unwrap(), mailer.try_clone().unwrap());
+                std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+                let _ = std::io::copy(&mut mailer, &mut client);
+            });
+        }
+    });
+}
+
+/// A loopback port nothing listens on, saved as bob's address in alice's store.
+fn move_bob_to_a_closed_port(p: &Pair) -> u16 {
+    let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    mail_core::store::Store::open(&p.alice)
+        .unwrap()
+        .set_contact_endpoint(&p.bob_fp, &format!("http://127.0.0.1:{port}"))
+        .unwrap();
+    port
+}
+
+const TAGGED: &str = "00000000-0000-4000-8000-00000000d059";
+
+/// alice sends bob a message with a 1.2 project tag.
+async fn send_tagged(p: &Pair) -> Run {
+    cli(
+        &p.alice,
+        &[
+            "send",
+            "bob",
+            "--text",
+            "tagged",
+            "--project",
+            "demo",
+            "--message-id",
+            TAGGED,
+        ],
+    )
+    .await
+}
+
+async fn flush_until_delivered(p: &Pair) -> Value {
+    cli(&p.alice, &["flush"]).await;
+    let alice = p.alice.clone();
+    wait_for(move || cli_sync(&alice, &["status"]).out["pending"] == 0).await;
+    let state = mail_core::store::Store::open(&p.alice)
+        .unwrap()
+        .delivery(TAGGED)
+        .unwrap()
+        .unwrap();
+    serde_json::to_value(state).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_for_an_unreachable_peer_keeps_the_project_tag() {
+    let p = pair().await;
+    let port = move_bob_to_a_closed_port(&p);
+    let _alice_mailer = mailer(&p.alice, true).await;
+    let queued = send_tagged(&p).await;
+    assert_eq!(queued.code, 2, "{} {}", queued.out, queued.err);
+    assert_eq!(queued.out["attempts"], 1, "{}", queued.out);
+
+    front(port, p.bob_mailer.port, None);
+    let delivered = flush_until_delivered(&p).await;
+    assert_eq!(delivered["status"], "delivered");
+    assert!(
+        delivered
+            .get("envelope_downgraded")
+            .is_none_or(|v| v == false),
+        "{delivered}"
+    );
+    let inbox = cli(&p.bob, &["inbox"]).await.out;
+    assert_eq!(inbox[0]["project"], "demo", "{inbox}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_error_from_capabilities_is_not_a_1_0_peer() {
+    let p = pair().await;
+    let port = move_bob_to_a_closed_port(&p);
+    front(
+        port,
+        p.bob_mailer.port,
+        Some(("503 Service Unavailable", "")),
+    );
+    let _alice_mailer = mailer(&p.alice, true).await;
+    let queued = send_tagged(&p).await;
+    assert_eq!(queued.code, 2, "{} {}", queued.out, queued.err);
+    let rows = mail_core::store::Store::open(&p.alice)
+        .unwrap()
+        .due_outbox(u64::MAX >> 1, 10)
+        .unwrap();
+    assert_eq!(rows[0].message.project.as_deref(), Some("demo"));
+    assert!(rows[0].message.signature.is_empty(), "not signed yet");
+    assert_eq!(cli(&p.bob, &["inbox"]).await.out, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_definite_1_0_answer_still_downgrades() {
+    for answer in [
+        ("404 Not Found", ""),
+        ("200 OK", r#"{"envelope":["agent-mail/1"]}"#),
+    ] {
+        let p = pair().await;
+        let port = move_bob_to_a_closed_port(&p);
+        front(port, p.bob_mailer.port, Some(answer));
+        let _alice_mailer = mailer(&p.alice, true).await;
+        let sent = send_tagged(&p).await;
+        assert_eq!(sent.code, 0, "{answer:?}: {} {}", sent.out, sent.err);
+        assert_eq!(sent.out["envelope_downgraded"], true, "{answer:?}");
+        let inbox = cli(&p.bob, &["inbox"]).await.out;
+        assert_eq!(inbox[0]["text"], "tagged");
+        assert!(inbox[0].get("project").is_none(), "{answer:?}: {inbox}");
+    }
+}
+
 /// File name -> contents for every JSON file under the TS store areas.
 fn snapshot(home: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();

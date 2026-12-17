@@ -4,6 +4,8 @@
 //! scans saw), decide the envelope from `/capabilities` only when the message carries 1.1 or 1.2
 //! fields, sign once and store the signed form, then POST it and verify the receipt. A failure
 //! leaves the message queued with a growing delay, as the TS outbox stays queued until a retry.
+//! While `/capabilities` gives no definite answer the message also stays unsigned, so an
+//! unreachable peer never costs it those fields.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -121,7 +123,19 @@ impl Outbox {
             let mut message = row.message.clone();
             let accept = match message.needs() {
                 Envelope::V1_0 => Envelope::V1_0,
-                _ => self.capabilities(&fp, &endpoints).await,
+                _ => match self.capabilities(&fp, &endpoints).await {
+                    Some(accept) => accept,
+                    None => {
+                        let task = message.intent == Some(mail_core::envelope::Intent::Task);
+                        if task && self.expire_held_task(&row, &fp).await? {
+                            return Err("task_expired".into());
+                        }
+                        // Signing now would fix a 1.0 copy that every retry reuses.
+                        return Err(
+                            "Peer did not answer /capabilities; message remains queued".into()
+                        );
+                    }
+                },
             };
             // Dropping auto_reply would let the receiver answer an automatic reply automatically.
             if message.auto_reply == Some(true) && accept < Envelope::V1_1 {
@@ -243,10 +257,12 @@ impl Outbox {
     }
 
     /// Which envelope a pinned peer accepts, for callers that must know before queueing (an
-    /// automatic reply must not lose `auto_reply`).
+    /// automatic reply must not lose `auto_reply`). An error when the peer gives no definite answer.
     pub async fn envelope_for(&self, fp: &str) -> Result<Envelope, BoxError> {
         let (contact, endpoints) = self.endpoints_for(fp).await?;
-        Ok(self.capabilities(&contact.fingerprint, &endpoints).await)
+        self.capabilities(&contact.fingerprint, &endpoints)
+            .await
+            .ok_or_else(|| "Peer did not answer /capabilities".into())
     }
 
     async fn post(
@@ -276,12 +292,12 @@ impl Outbox {
         Ok(())
     }
 
-    /// Which envelope this peer accepts. Only a definite answer is cached; no answer at all means
-    /// plain `agent-mail/1`, and leaving the extra fields out is harmless.
-    async fn capabilities(&self, fp: &str, endpoints: &[String]) -> Envelope {
+    /// Which envelope this peer accepts. Only a definite answer (404 or a 2xx body) counts and is
+    /// cached. `None` means unknown: no endpoint answered, or only with another status.
+    async fn capabilities(&self, fp: &str, endpoints: &[String]) -> Option<Envelope> {
         if let Some((at, accept)) = self.capabilities.lock().expect("capability cache").get(fp) {
             if at.elapsed() < CAPABILITY_TTL {
-                return *accept;
+                return Some(*accept);
             }
         }
         for endpoint in endpoints {
@@ -311,9 +327,9 @@ impl Outbox {
                 .lock()
                 .expect("capability cache")
                 .insert(fp.to_owned(), (Instant::now(), accept));
-            return accept;
+            return Some(accept);
         }
-        Envelope::V1_0
+        None
     }
 }
 
