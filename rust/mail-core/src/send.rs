@@ -147,7 +147,7 @@ pub fn reply(
             }
             None => {
                 return Err(SendError::Refused(
-                    "reply_refused: couldn't confirm the peer accepts agent-mail/1.1 (is agent-maild running?)".into(),
+                    "reply_refused: couldn't confirm the peer accepts agent-mail/1.1 (is agent-maild running, and the peer online?)".into(),
                 ))
             }
         }

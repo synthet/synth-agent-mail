@@ -28,7 +28,7 @@ pub const MAX_HOP: u8 = 16;
 /// Which optional fields a parser accepts. Unknown fields are always rejected, as zod `.strict()` does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Envelope {
-    /// Plain `agent-mail/1`: a receiver that answers `/capabilities` with 404 or not at all.
+    /// Plain `agent-mail/1`: a receiver that answers `/capabilities` with 404 or lists no newer version.
     V1_0,
     /// `agent-mail/1` plus the 1.1 routing fields: what TypeScript peers accept.
     V1_1,
