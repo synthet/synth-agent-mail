@@ -1,0 +1,10 @@
+# Tasks: peer status on each dashboard
+
+Spec: [spec.md](./spec.md). One task is one PR.
+
+| ID | Task | Owner role | Files | Depends on | ACs | Verification |
+|---|---|---|---|---|---|---|
+| T-1 | `mail-core` status packets: build and verify the signed request; seal and open the response with HKDF info `agent-mail/1 status encryption`; the strict metadata-only snapshot type; protocol separation from messages and receipts | coder | rust/mail-core/src/status.rs, rust/mail-core/src/wire.rs, rust/mail-core/src/lib.rs | - | PS-1, PS-3 | `cargo test -p mail-core` covering cross-protocol refusal, a pinned-key mismatch, nonce echo, and the existing golden vectors unchanged |
+| T-2 | `agent-maild` `POST /status`: a 4 KiB cap, the check order from the spec, a 10-minute nonce cache, `peer_allowed`, a uniform 404, and the snapshot built in `spawn_blocking` from `mail.db`, the outbox and the policy | coder | rust/agent-maild/src/http.rs, rust/agent-maild/src/status.rs, rust/mail-core/src/runs.rs | T-1 | PS-2, PS-3 | `cargo test -p agent-maild`: one test per refusal case; the marker string is absent from the plaintext; a real pinned peer gets an answer |
+| T-3 | Mailer status poller and `peer_status` table (schema v4): poll pinned and allowed peers on the scan interval, store the snapshot, fetch time and error, and record a 404 as `not_supported` | coder | rust/agent-maild/src/lib.rs, rust/agent-maild/src/status_client.rs, rust/mail-core/src/store.rs | T-2 | PS-4 | Two-home test: home A polls home B and the table holds B's snapshot; a 404 stub becomes `not_supported`; a bad snapshot is stored as an error; migration from v3 |
+| T-4 | Tray Peers tab: `/api/dashboard` `peers` from `peer_status`; the page tab with text-only rendering; docs | coder | rust/agent-mail-tray/src/dashboard.rs, rust/agent-mail-tray/assets/dashboard.html, rust/agent-mail-tray/tests/dashboard.rs, docs/operations.md | T-3 | PS-5, PS-6 | Dashboard test for the `peers` JSON; a `<script>`-in-name test; the Host check is unchanged; manual: PC A's tab shows PC B after both run the build |
