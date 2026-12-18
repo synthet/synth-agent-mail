@@ -20,6 +20,7 @@ pub mod policy;
 pub mod runs;
 pub mod send;
 pub mod sessions;
+pub mod status;
 pub mod store;
 pub mod wire;
 
