@@ -730,12 +730,18 @@ pub fn append_ledger(home: &Path, line: &str) -> std::io::Result<()> {
     writeln!(file, "{line}")
 }
 
-/// The value of `name` in dotenv-style `text`: `#` lines skipped, an `export ` prefix and one pair
-/// of matching quotes stripped, CRLF handled. An empty value counts as none.
+/// The value of `name` in dotenv-style `text`: `#` lines skipped, a leading byte-order mark, an
+/// `export` prefix and one pair of matching quotes stripped, CRLF handled. An empty value counts as
+/// none.
 pub fn env_text_value(text: &str, name: &str) -> Option<String> {
+    // Windows PowerShell 5 writes UTF-8 with a BOM, which `trim` keeps.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for raw in text.lines() {
         let line = raw.trim();
-        let line = line.strip_prefix("export ").map_or(line, str::trim_start);
+        let line = line
+            .strip_prefix("export")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map_or(line, str::trim_start);
         let Some(value) = line
             .strip_prefix(name)
             .and_then(|rest| rest.strip_prefix('='))
@@ -795,6 +801,37 @@ mod tests {
             Some("a")
         );
         assert_eq!(env_file_value(Path::new("no-such-env-file"), key), None);
+    }
+
+    #[test]
+    fn env_text_value_ignores_a_leading_bom() {
+        let key = "ANTHROPIC_API_KEY";
+        assert_eq!(
+            env_text_value("\u{feff}ANTHROPIC_API_KEY=abc\r\nOTHER=1\r\n", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_text_value("\u{feff}export ANTHROPIC_API_KEY=abc", key).as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn env_text_value_accepts_any_whitespace_after_export() {
+        let key = "ANTHROPIC_API_KEY";
+        assert_eq!(
+            env_text_value("export\tANTHROPIC_API_KEY=abc", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_text_value("export \t ANTHROPIC_API_KEY=abc", key).as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_text_value("exportANTHROPIC_API_KEY=abc", key),
+            None,
+            "export needs whitespace after it"
+        );
     }
 
     #[test]
