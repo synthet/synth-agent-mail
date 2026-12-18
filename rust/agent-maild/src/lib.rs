@@ -9,13 +9,14 @@ pub mod http;
 pub mod ipc;
 pub mod outbox;
 pub mod probe;
+pub mod status;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mail_core::store::{HostSource, Store};
+use mail_core::store::{now_ms, HostSource, Store};
 use mail_core::Identity;
 use tokio::net::TcpListener;
 
@@ -120,10 +121,13 @@ pub async fn start(config: Config) -> Result<Mailer, BoxError> {
     let port = listener.local_addr()?.port();
     let (received, received_count) = tokio::sync::watch::channel(0u64);
     let receiver = Arc::new(http::Receiver {
+        home: config.home.clone(),
         identity: identity.clone(),
         store: Mutex::new(store),
         port,
         received,
+        started_at: now_ms(),
+        nonces: Mutex::default(),
     });
     let mut tasks = Vec::new();
     if config.deliver {

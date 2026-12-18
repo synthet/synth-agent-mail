@@ -390,6 +390,18 @@ impl Store {
             .map_err(db)
     }
 
+    /// Outbox messages that `expire` gave up on.
+    pub fn expired_count(&self) -> Result<u64> {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE state = 'expired'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count as u64)
+            .map_err(db)
+    }
+
     /// A contact, inserted only if absent (migration never overwrites).
     pub(crate) fn import_contact(&self, contact: &Contact) -> Result<bool> {
         Ok(self

@@ -4,11 +4,15 @@
 //! - `GET /capabilities`: the envelope versions accepted; 1.1 must stay listed for TS senders.
 //! - `POST /message`: a sealed packet; 200 with a signed receipt, 409 for a reused id with other
 //!   content, 413 above 220,000 bytes, 400 for anything rejected.
+//! - `POST /status`: a signed status request of at most 4 KiB; 200 with a sealed snapshot for a
+//!   pinned peer in `allowed_peers`. Every refusal is the same empty 404 an unknown route gets, so
+//!   it doesn't show who is pinned.
 //!
 //! The accept loop caps open connections at 64 and gives each one a header deadline and a total
 //! deadline, as the TS server does with `maxConnections` and its timeouts.
 
 use std::convert::Infallible;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +25,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mail_core::envelope::{Envelope, ENVELOPE_VERSIONS};
 use mail_core::js::is_uuid;
+use mail_core::status::MAX_REQUEST_BYTES;
 use mail_core::store::{now_ms, Received, Store};
 use mail_core::wire::{receipt, unseal};
 use mail_core::Identity;
@@ -28,6 +33,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use crate::advert::advertisement;
+use crate::status::NonceCache;
 
 pub const MAX_BODY_BYTES: usize = 220_000;
 pub const MAX_CONNECTIONS: usize = 64;
@@ -36,12 +42,18 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Receiver {
+    /// Holds `policy.json`, which each status request reads again.
+    pub home: PathBuf,
     pub identity: Identity,
     pub store: Mutex<Store>,
     /// The port this listener is bound to, advertised in `/identity`.
     pub port: u16,
     /// Counts newly stored messages, so a waiting consumer wakes at once (`ipc` `wait`).
     pub received: tokio::sync::watch::Sender<u64>,
+    /// When this mailer started, in ms since the epoch.
+    pub started_at: u64,
+    /// The status requests already answered.
+    pub nonces: Mutex<NonceCache>,
 }
 
 /// Serves until the task is dropped or aborted.
@@ -101,6 +113,7 @@ async fn handle(request: Request<Incoming>, receiver: Arc<Receiver>) -> Result<R
             true,
         ),
         (Method::POST, "/message", None) => message(request, receiver).await,
+        (Method::POST, "/status", None) => status(request, receiver).await,
         _ => empty(StatusCode::NOT_FOUND),
     })
 }
@@ -150,6 +163,37 @@ async fn message(request: Request<Incoming>, receiver: Arc<Receiver>) -> Reply {
             empty(StatusCode::INTERNAL_SERVER_ERROR)
         }
         Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn status(request: Request<Incoming>, receiver: Arc<Receiver>) -> Reply {
+    let refused = || empty(StatusCode::NOT_FOUND);
+    let body = match tokio::time::timeout(
+        BODY_TIMEOUT,
+        Limited::new(request.into_body(), MAX_REQUEST_BYTES).collect(),
+    )
+    .await
+    {
+        Ok(Ok(collected)) => collected.to_bytes(),
+        _ => return refused(),
+    };
+    // Verifying and the SQLite reads block, so they run off the async workers.
+    let outcome =
+        tokio::task::spawn_blocking(move || crate::status::answer(&receiver, &body)).await;
+    match outcome {
+        Ok(Ok(json)) => reply(StatusCode::OK, json, true),
+        Ok(Err(crate::status::Failure::Refused)) => refused(),
+        // Only a pinned, allowed peer gets this far. A 404 would tell it that this build has no
+        // status route.
+        Ok(Err(crate::status::Failure::Internal(error))) => {
+            crate::log!("agent-maild: status snapshot failed: {error}");
+            empty(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        // A panic doesn't say how far the checks got, so it is answered as a refusal.
+        Err(error) => {
+            crate::log!("agent-maild: status request failed: {error}");
+            refused()
+        }
     }
 }
 
