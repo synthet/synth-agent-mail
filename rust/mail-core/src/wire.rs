@@ -79,7 +79,12 @@ struct SealedIn {
     ciphertext: String,
 }
 
-fn key(secret: &StaticSecret, public: &XPublicKey, recipient: &str) -> Result<[u8; 32]> {
+fn key(
+    secret: &StaticSecret,
+    public: &XPublicKey,
+    recipient: &str,
+    info: &[u8],
+) -> Result<[u8; 32]> {
     let shared = secret.diffie_hellman(public);
     // OpenSSL refuses an all-zero X25519 result, so a low-order key must fail here too.
     if !shared.was_contributory() {
@@ -87,9 +92,75 @@ fn key(secret: &StaticSecret, public: &XPublicKey, recipient: &str) -> Result<[u
     }
     let mut out = [0u8; 32];
     Hkdf::<Sha256>::new(Some(recipient.as_bytes()), shared.as_bytes())
-        .expand(INFO, &mut out)
+        .expand(info, &mut out)
         .expect("32 bytes is a valid HKDF length");
     Ok(out)
+}
+
+/// Text encrypted to one peer, as a payload carries it: the ephemeral key in PEM, the rest base64.
+pub(crate) struct Sealed {
+    pub ephemeral: String,
+    pub iv: String,
+    pub tag: String,
+    pub ciphertext: String,
+}
+
+/// Encrypts `plain` to `recipient` with a fresh ephemeral key. `info` separates the protocols: text
+/// sealed under one never opens under another.
+pub(crate) fn encrypt(
+    recipient: &PublicIdentity,
+    recipient_fp: &str,
+    info: &[u8],
+    plain: &[u8],
+) -> Result<Sealed> {
+    let mut ephemeral_seed = [0u8; 32];
+    OsRng.fill_bytes(&mut ephemeral_seed);
+    let ephemeral = StaticSecret::from(ephemeral_seed);
+    let mut iv = [0u8; 12];
+    OsRng.fill_bytes(&mut iv);
+    let key = key(
+        &ephemeral,
+        &recipient.encryption_public()?,
+        recipient_fp,
+        info,
+    )?;
+    let mut sealed = Aes256Gcm::new(&key.into())
+        .encrypt(Nonce::from_slice(&iv), plain)
+        .map_err(|_| Error::Decrypt)?;
+    let tag = sealed.split_off(sealed.len() - TAG_LEN);
+    Ok(Sealed {
+        ephemeral: x25519_public_pem(&XPublicKey::from(&ephemeral)),
+        iv: BASE64.encode(iv),
+        tag: BASE64.encode(tag),
+        ciphertext: BASE64.encode(sealed),
+    })
+}
+
+/// Opens what [`encrypt`] sealed to `identity`, whose fingerprint is `recipient_fp`.
+pub(crate) fn decrypt(
+    identity: &Identity,
+    recipient_fp: &str,
+    info: &[u8],
+    sealed: &Sealed,
+) -> Result<Vec<u8>> {
+    let key = key(
+        &identity.encryption_secret()?,
+        &x25519_public_from_pem(&sealed.ephemeral)?,
+        recipient_fp,
+        info,
+    )?;
+    let iv = BASE64.decode(&sealed.iv).map_err(|_| Error::Decrypt)?;
+    let tag = BASE64.decode(&sealed.tag).map_err(|_| Error::Decrypt)?;
+    let mut bytes = BASE64
+        .decode(&sealed.ciphertext)
+        .map_err(|_| Error::Decrypt)?;
+    if iv.len() != 12 || tag.len() != TAG_LEN {
+        return Err(Error::Decrypt);
+    }
+    bytes.extend_from_slice(&tag);
+    Aes256Gcm::new(&key.into())
+        .decrypt(Nonce::from_slice(&iv), bytes.as_slice())
+        .map_err(|_| Error::Decrypt)
 }
 
 /// `seal()`. The message must already be signed by `identity`. `now_ms` becomes the packet timestamp.
@@ -103,25 +174,16 @@ pub fn seal(
         return Err(Error::BadSignature);
     }
     let recipient_fp = fingerprint(recipient)?;
-    let mut ephemeral_seed = [0u8; 32];
-    OsRng.fill_bytes(&mut ephemeral_seed);
-    let ephemeral = StaticSecret::from(ephemeral_seed);
-    let mut iv = [0u8; 12];
-    OsRng.fill_bytes(&mut iv);
-    let key = key(&ephemeral, &recipient.encryption_public()?, &recipient_fp)?;
-    let mut sealed = Aes256Gcm::new(&key.into())
-        .encrypt(Nonce::from_slice(&iv), message.json().as_bytes())
-        .map_err(|_| Error::Decrypt)?;
-    let tag = sealed.split_off(sealed.len() - TAG_LEN);
+    let sealed = encrypt(recipient, &recipient_fp, INFO, message.json().as_bytes())?;
     let payload = serde_json::to_string(&SealedOut {
         protocol: PROTOCOL,
         identity: identity.public(),
         recipient: &recipient_fp,
         timestamp: now_ms,
-        ephemeral: x25519_public_pem(&XPublicKey::from(&ephemeral)),
-        iv: BASE64.encode(iv),
-        tag: BASE64.encode(tag),
-        ciphertext: BASE64.encode(sealed),
+        ephemeral: sealed.ephemeral,
+        iv: sealed.iv,
+        tag: sealed.tag,
+        ciphertext: sealed.ciphertext,
     })?;
     let signature = identity.sign(payload.as_bytes())?;
     Ok(Packet { payload, signature })
@@ -160,23 +222,13 @@ pub fn unseal(
     if wire.recipient != identity.fingerprint()? || !fresh {
         return Err(Error::WrongRecipientOrExpired);
     }
-    let key = key(
-        &identity.encryption_secret()?,
-        &x25519_public_from_pem(&wire.ephemeral)?,
-        &wire.recipient,
-    )?;
-    let iv = BASE64.decode(&wire.iv).map_err(|_| Error::Decrypt)?;
-    let tag = BASE64.decode(&wire.tag).map_err(|_| Error::Decrypt)?;
-    let mut sealed = BASE64
-        .decode(&wire.ciphertext)
-        .map_err(|_| Error::Decrypt)?;
-    if iv.len() != 12 || tag.len() != TAG_LEN {
-        return Err(Error::Decrypt);
-    }
-    sealed.extend_from_slice(&tag);
-    let plain = Aes256Gcm::new(&key.into())
-        .decrypt(Nonce::from_slice(&iv), sealed.as_slice())
-        .map_err(|_| Error::Decrypt)?;
+    let sealed = Sealed {
+        ephemeral: wire.ephemeral,
+        iv: wire.iv,
+        tag: wire.tag,
+        ciphertext: wire.ciphertext,
+    };
+    let plain = decrypt(identity, &wire.recipient, INFO, &sealed)?;
     let message = Message::parse_signed(serde_json::from_slice(&plain)?, accept)?;
     if message.sender != sender || message.recipient != wire.recipient {
         return Err(Error::IdentityMismatch);
