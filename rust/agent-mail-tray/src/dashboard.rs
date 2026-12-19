@@ -2,8 +2,9 @@
 //!
 //! - `GET /dashboard`: the page (`assets/dashboard.html`), with the TS page's CSP.
 //! - `GET /api/dashboard`: the TS JSON shape, plus `hosts`, `mailer` and `dispatch`.
-//! - `POST /api/dispatch` `{"enabled": bool}`: the kill switch. It changes `dispatch.enabled` in
-//!   `policy.json` and nothing else.
+//! - `POST /api/dispatch` `{"enabled": false}` or `{"enabled": true, "confirm": true}`: the kill
+//!   switch. It changes `dispatch.enabled` in `policy.json` and nothing else, and records the change
+//!   in `ledger.jsonl`. Without `confirm`, turning on answers 428 and changes nothing.
 //! - `POST /api/open` `{"sender": fingerprint, "id": message id}`: the owner's click opens a Claude
 //!   session in Herdr for that message (ADR 0008).
 //! - `GET /health`, `/favicon.ico`, `/` (redirect).
@@ -219,10 +220,9 @@ async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Repl
         Ok(body) => body,
         Err(refused) => return *refused,
     };
-    let Some(enabled) = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| value.get("enabled")?.as_bool())
-    else {
+    let body = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    let confirmed = body.get("confirm") == Some(&Value::Bool(true));
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
         return reply(
             StatusCode::BAD_REQUEST,
             "text/plain",
@@ -230,9 +230,20 @@ async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Repl
         );
     };
     let home = dashboard.home.clone();
-    match tokio::task::spawn_blocking(move || set_dispatch_enabled(&home, enabled)).await {
-        Ok(Ok(())) => json_reply(StatusCode::OK, &json!({ "enabled": enabled })),
-        Ok(Err(error)) => reply(StatusCode::CONFLICT, "text/plain", error),
+    let switched = tokio::task::spawn_blocking(move || {
+        switch_dispatch(&home, enabled, confirmed, SwitchSource::Dashboard)
+    });
+    match switched.await {
+        Ok(Ok(warning)) => json_reply(
+            StatusCode::OK,
+            &json!({ "enabled": enabled, "warning": warning }),
+        ),
+        Ok(Err(SwitchError::Unconfirmed)) => reply(
+            StatusCode::PRECONDITION_REQUIRED,
+            "text/plain",
+            "Turning dispatch on can start paid runs: send {\"enabled\": true, \"confirm\": true}",
+        ),
+        Ok(Err(SwitchError::Failed(error))) => reply(StatusCode::CONFLICT, "text/plain", error),
         Err(error) => reply(
             StatusCode::INTERNAL_SERVER_ERROR,
             "text/plain",
@@ -357,9 +368,116 @@ fn message_folder(home: &Path, policy: &Policy, message: &Message) -> Result<Pat
         .ok_or_else(|| format!("no folder on this PC matches this message: {why}, and workspaces has no folder for its project"))
 }
 
-/// The kill switch: sets `dispatch.enabled` in `policy.json` and changes nothing else. The
+/// The ledger `tool` of a kill-switch change. The consumer's own lines use `dispatch`.
+const SWITCH_TOOL: &str = "dispatch:switch";
+
+/// Where the owner changed the kill switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwitchSource {
+    Dashboard,
+    Tray,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SwitchError {
+    /// Turning dispatch on can start paid runs, so the caller must have asked first.
+    Unconfirmed,
+    Failed(String),
+}
+
+/// Turns dispatch on or off and records the change in `ledger.jsonl`. Both the dashboard and the tray
+/// menu come through here, so neither can skip the confirmation or the record. Setting the value it
+/// already has changes and records nothing.
+///
+/// A change that can't be recorded isn't made when turning on. Turning off always goes ahead, and the
+/// returned text says what wasn't recorded.
+pub fn switch_dispatch(
+    home: &Path,
+    enabled: bool,
+    confirmed: bool,
+    source: SwitchSource,
+) -> Result<Option<String>, SwitchError> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    if enabled && !confirmed {
+        return Err(SwitchError::Unconfirmed);
+    }
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match dispatch_state(home) {
+        (Some(current), _) if current == enabled => return Ok(None),
+        (Some(_), _) => {}
+        (None, why) => return Err(SwitchError::Failed(why.unwrap_or_default())),
+    }
+    let unrecorded = |error: std::io::Error| format!("can't write to ledger.jsonl: {error}");
+    // Opened first, so that dispatch is never on, even briefly, without a place for the record.
+    let ledger = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("ledger.jsonl"));
+    let mut ledger = match ledger {
+        Err(error) if enabled => {
+            return Err(SwitchError::Failed(format!(
+                "dispatch stays off: {}",
+                unrecorded(error)
+            )))
+        }
+        other => other,
+    };
+    set_dispatch_enabled(home, enabled).map_err(SwitchError::Failed)?;
+    let line = json!({
+        "ts": iso(now_ms()), "session": null, "harness": null, "tool": SWITCH_TOOL, "peer": null,
+        "conversation_id": null, "message_id": null, "sha256": null,
+        "decision": if enabled { "enabled" } else { "disabled" },
+        "source": match source {
+            SwitchSource::Dashboard => "dashboard",
+            SwitchSource::Tray => "tray",
+        },
+    });
+    let written = match &mut ledger {
+        // One write, so a line another process appends can't land inside this one.
+        Ok(file) => std::io::Write::write_all(file, format!("{line}\n").as_bytes()),
+        Err(error) => Err(std::io::Error::new(error.kind(), error.to_string())),
+    };
+    match written {
+        Ok(()) => Ok(None),
+        Err(error) if enabled => {
+            let back = set_dispatch_enabled(home, false);
+            Err(SwitchError::Failed(match back {
+                Ok(()) => format!("dispatch is off again: {}", unrecorded(error)),
+                Err(why) => format!(
+                    "dispatch is ON and couldn't be turned off again ({why}): {}",
+                    unrecorded(error)
+                ),
+            }))
+        }
+        Err(error) => Ok(Some(format!(
+            "dispatch is off, but the change wasn't recorded: {}",
+            unrecorded(error)
+        ))),
+    }
+}
+
+/// The last kill-switch change in `ledger.jsonl`, or null. A direct edit of `policy.json` leaves no
+/// line, so `enabled` here can differ from the current state.
+fn last_switch(home: &Path) -> Value {
+    let Ok(bytes) = std::fs::read(home.join("ledger.jsonl")) else {
+        return Value::Null;
+    };
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .filter(|line| line.contains(SWITCH_TOOL))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["tool"] == SWITCH_TOOL)
+        .map_or(Value::Null, |line| {
+            json!({ "at": line["ts"], "enabled": line["decision"] == "enabled", "source": line["source"] })
+        })
+}
+
+/// Sets `dispatch.enabled` in `policy.json` and changes nothing else. The
 /// existing policy must be valid, and the result is checked again before it replaces the file.
-pub fn set_dispatch_enabled(home: &Path, enabled: bool) -> Result<(), String> {
+fn set_dispatch_enabled(home: &Path, enabled: bool) -> Result<(), String> {
     Policy::load(home)?;
     let path = Policy::path(home);
     let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
@@ -566,7 +684,8 @@ fn try_snapshot(home: &Path) -> Result<Value, String> {
         "hosts": hosts,
         "runs": runs,
         "mailer": { "running": running },
-        "dispatch": { "enabled": dispatch, "policy_error": policy_error, "herdr_open": herdr_open(home) },
+        "dispatch": { "enabled": dispatch, "policy_error": policy_error, "herdr_open": herdr_open(home),
+            "last_change": last_switch(home) },
     }))
 }
 

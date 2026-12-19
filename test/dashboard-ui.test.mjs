@@ -15,6 +15,7 @@ class FakeElement {
   get classList() { return { toggle() {} }; }
   getAttribute() { return null; }
   closest() { return null; }
+  focus() {}
   findAll(tag) { return this.children.flatMap((c) => [...(c.tagName === tag ? [c] : []), ...c.findAll(tag)]); }
 }
 
@@ -28,14 +29,22 @@ function runDashboard(html = dashboardHtml) {
   };
   let tick = null;
   let payload = null;
-  const fetch = async () => ({ ok: true, json: async () => payload });
-  const context = { document, fetch, setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {}, Object, String, Date, Error };
+  const posts = [];
+  const fetch = async (url, options = {}) => {
+    const post = options.method === "POST";
+    if (post) posts.push({ url, body: JSON.parse(options.body) });
+    return { ok: true, json: async () => (post ? {} : payload) };
+  };
+  const context = { document, fetch, setInterval: (fn) => { tick = fn; return 1; }, clearInterval() {}, Object, String, Date, Error, JSON };
   const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
   return {
     start(data) { payload = data; vm.runInNewContext(script, context); },
     async refresh(data) { payload = data; tick(); await new Promise((resolve) => setTimeout(resolve, 0)); },
     details: () => ids.get("received").findAll("details"),
     text: (id) => ids.get(id)?.textContent,
+    hidden: (id) => ids.get(id)?.hidden,
+    async click(id) { ids.get(id).dispatch("click"); await new Promise((resolve) => setTimeout(resolve, 0)); },
+    posts,
   };
 }
 
@@ -86,4 +95,43 @@ test("the Rust tray page doesn't count expired outbox rows as waiting", async ()
   await ui.refresh({ ...data, outbox: [row("expired", 1)] });
   assert.equal(ui.text("count-waiting"), "0");
   assert.doesNotMatch(ui.text("headline"), /waiting/, "an outbox with only expired rows has nothing waiting");
+});
+
+test("the Rust tray page asks before it turns dispatch on, and turns it off with one click", async () => {
+  const rustHtml = readFileSync(new URL("../rust/agent-mail-tray/assets/dashboard.html", import.meta.url), "utf8");
+  const ui = runDashboard(rustHtml);
+  const at = "2026-12-19T10:00:00.000Z";
+  const data = (enabled, last_change = null) => ({ ...snapshot([]), dispatch: { enabled, last_change } });
+  ui.start(data(false));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(ui.text("dispatch-changed"), /no change recorded/i);
+
+  await ui.click("dispatch");
+  assert.deepEqual(ui.posts, [], "the first click only asks");
+  assert.equal(ui.hidden("dispatch-confirm"), false);
+  await ui.refresh(data(false));
+  assert.equal(ui.hidden("dispatch-confirm"), false, "a refresh keeps the question open");
+
+  await ui.click("dispatch-cancel");
+  assert.equal(ui.hidden("dispatch-confirm"), true);
+  assert.deepEqual(ui.posts, [], "cancel sends nothing");
+
+  await ui.click("dispatch");
+  await ui.click("dispatch-yes");
+  assert.deepEqual(ui.posts, [{ url: "/api/dispatch", body: { enabled: true, confirm: true } }]);
+  assert.equal(ui.hidden("dispatch-confirm"), true);
+
+  await ui.refresh(data(true, { at, enabled: true, source: "tray" }));
+  assert.ok(ui.text("dispatch-changed").includes(new Date(at).toLocaleString()));
+  assert.match(ui.text("dispatch-changed"), /tray/);
+  await ui.click("dispatch");
+  assert.deepEqual(ui.posts[1], { url: "/api/dispatch", body: { enabled: false } }, "turning off is one click");
+  assert.equal(ui.hidden("dispatch-confirm"), true);
+
+  await ui.refresh(data(false, { at, enabled: true, source: "dashboard" }));
+  assert.match(ui.text("dispatch-changed"), /policy\.json/, "a change made elsewhere is not passed off as the recorded one");
+
+  await ui.click("dispatch");
+  await ui.refresh(data(true));
+  assert.equal(ui.hidden("dispatch-confirm"), true, "the question closes once dispatch is already on");
 });

@@ -119,8 +119,11 @@ mod win {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, MessageBoxW, PostQuitMessage, SetTimer, TranslateMessage,
-        MB_ICONERROR, MB_OK, MSG, SW_SHOWNORMAL, WM_TIMER,
+        IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MSG,
+        SW_SHOWNORMAL, WM_TIMER,
     };
+
+    use agent_mail_tray::dashboard::{switch_dispatch, SwitchError, SwitchSource};
 
     use super::{dashboard_url, default_mailer, Args, Failure};
 
@@ -187,6 +190,24 @@ mod win {
                 MB_OK | MB_ICONERROR,
             )
         };
+    }
+
+    /// Asks before dispatch goes on. **No** is the default button, so a stray Enter changes nothing.
+    fn confirm_dispatch_on() -> bool {
+        let text = wide(
+            "Turn dispatch on?\n\nReceived mail from the peers listed in policy.json can then start \
+             paid runs on this PC without asking you again.",
+        );
+        let title = wide("Agent Mail");
+        let answer = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+            )
+        };
+        answer == IDYES
     }
 
     fn icon() -> Result<Icon, Failure> {
@@ -349,11 +370,15 @@ mod win {
                     std::thread::sleep(Duration::from_millis(500));
                     refresh(false);
                 } else if event.id == dispatch_item.id() {
-                    if let Some(enabled) = dispatch_enabled(&home) {
-                        if let Err(error) =
-                            agent_mail_tray::dashboard::set_dispatch_enabled(&home, !enabled)
-                        {
-                            message_box(&format!("Kill switch: {error}"));
+                    // The wanted state is fixed before the question, so a change made on the
+                    // dashboard meanwhile can't turn a Yes into the opposite.
+                    if let Some(on) = dispatch_enabled(&home).map(|enabled| !enabled) {
+                        let confirmed = on && confirm_dispatch_on();
+                        match switch_dispatch(&home, on, confirmed, SwitchSource::Tray) {
+                            Ok(None) | Err(SwitchError::Unconfirmed) => {}
+                            Ok(Some(why)) | Err(SwitchError::Failed(why)) => {
+                                message_box(&format!("Kill switch: {why}"));
+                            }
                         }
                     }
                     refresh(false);

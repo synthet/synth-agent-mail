@@ -73,6 +73,19 @@ Prerequisites:
 
 To stop it, set `"enabled": false` in the `dispatch` section. That takes effect on the next poll, without restarting the task. To remove it, run `schtasks /Delete /TN "agent-mail dispatch"`. Only one instance runs, through `dispatch.lock`; a lock left by a dead process is replaced.
 
+## The dispatch switch (Rust tray)
+
+The dashboard's **Dispatch** button and the tray menu item change `dispatch.enabled` in `policy.json`. Turning it on can start
+paid runs, so both ask first. Turning it off takes one click.
+
+- A script that calls `POST /api/dispatch` must send `{"enabled": true, "confirm": true}` to turn it on. Without `confirm` the
+  answer is 428 and nothing changes. This stops stray clicks and old scripts; it doesn't prove that a person agreed.
+- Each change is a line in `ledger.jsonl` with the tool `dispatch:switch`, the decision `enabled` or `disabled`, the `source`
+  (`dashboard` or `tray`) and the time. The dashboard shows the last one.
+- A direct edit of `policy.json` isn't recorded. If the last recorded change doesn't match the current state, the dashboard
+  says so.
+- If `ledger.jsonl` can't be written, dispatch doesn't turn on. It still turns off, with a warning.
+
 ## Open a session for a message (Rust tray)
 
 The tray's dashboard can open a Claude session in [Herdr](architecture/0008-herdr-local-sessions.md) for a received
