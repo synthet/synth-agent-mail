@@ -4,16 +4,18 @@
 //! - `GET /api/dashboard`: the TS JSON shape, plus `hosts`, `mailer` and `dispatch`.
 //! - `POST /api/dispatch` `{"enabled": bool}`: the kill switch. It changes `dispatch.enabled` in
 //!   `policy.json` and nothing else.
+//! - `POST /api/open` `{"sender": fingerprint, "id": message id}`: the owner's click opens a Claude
+//!   session in Herdr for that message (ADR 0008).
 //! - `GET /health`, `/favicon.ico`, `/` (redirect).
 //!
 //! Every route checks the Host header against the loopback address and port, so a DNS-rebinding page
-//! can't read mail. The write also needs a custom header (which forces a CORS preflight this server
+//! can't read mail. The writes also need a custom header (which forces a CORS preflight this server
 //! never answers) and, when the browser sends one, a loopback Origin.
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -23,11 +25,17 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use mail_core::dispatch::{
+    append_ledger, ledger_line, open_prompt, open_tab_name, resolve_workspace,
+};
+use mail_core::envelope::Message;
 use mail_core::identity::Identity;
-use mail_core::policy::Policy;
+use mail_core::policy::{peer_allowed, Policy};
 use mail_core::store::{now_ms, Store};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
+
+use crate::herdr::{self, Opened};
 
 pub const DEFAULT_PORT: u16 = 8788;
 const PAGE: &str = include_str!("../assets/dashboard.html");
@@ -39,6 +47,8 @@ const HOSTS_WITHIN_MS: u64 = 10 * 60_000;
 pub struct Dashboard {
     pub home: PathBuf,
     pub port: u16,
+    /// One open at a time, so a double click finds the first click's tab.
+    opening: Mutex<()>,
 }
 
 /// Binds loopback only and serves until the task is aborted. Returns the bound port.
@@ -54,7 +64,11 @@ pub async fn start(
     }
     let listener = TcpListener::bind(listen).await?;
     let port = listener.local_addr()?.port();
-    let dashboard = Arc::new(Dashboard { home, port });
+    let dashboard = Arc::new(Dashboard {
+        home,
+        port,
+        opening: Mutex::new(()),
+    });
     Ok((port, tokio::spawn(serve(listener, dashboard))))
 }
 
@@ -164,27 +178,40 @@ async fn handle(
             )
         }
         (Method::POST, "/api/dispatch") => dispatch(request, dashboard).await,
+        (Method::POST, "/api/open") => open(request, dashboard).await,
         _ => reply(StatusCode::NOT_FOUND, "text/plain", "Not found"),
     })
 }
 
-async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
+/// The guards every write shares: the action header, a loopback Origin, JSON, and a small body.
+async fn write_body(request: Request<Incoming>, port: u16) -> Result<Bytes, Reply> {
     if header(&request, "x-agent-mail-action") != Some("1")
-        || !loopback_origin(header(&request, "origin"), dashboard.port)
+        || !loopback_origin(header(&request, "origin"), port)
     {
-        return reply(StatusCode::FORBIDDEN, "text/plain", "Forbidden");
+        return Err(reply(StatusCode::FORBIDDEN, "text/plain", "Forbidden"));
     }
     if !header(&request, "content-type").is_some_and(|value| value.starts_with("application/json"))
     {
-        return reply(
+        return Err(reply(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "text/plain",
             "Expected application/json",
-        );
+        ));
     }
-    let body = match Limited::new(request.into_body(), 256).collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return reply(StatusCode::PAYLOAD_TOO_LARGE, "text/plain", "Too large"),
+    match Limited::new(request.into_body(), 256).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(_) => Err(reply(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "text/plain",
+            "Too large",
+        )),
+    }
+}
+
+async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
+    let body = match write_body(request, dashboard.port).await {
+        Ok(body) => body,
+        Err(refused) => return refused,
     };
     let Some(enabled) = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -206,6 +233,108 @@ async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Repl
             error.to_string(),
         ),
     }
+}
+
+async fn open(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
+    let body = match write_body(request, dashboard.port).await {
+        Ok(body) => body,
+        Err(refused) => return refused,
+    };
+    let wanted = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|value| {
+            let text = |key: &str| value.get(key)?.as_str().map(str::to_owned);
+            Some((text("sender")?, text("id")?))
+        });
+    let Some((sender, id)) = wanted else {
+        return reply(
+            StatusCode::BAD_REQUEST,
+            "text/plain",
+            "Expected {\"sender\": \"<fingerprint>\", \"id\": \"<message id>\"}",
+        );
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        let _one = dashboard
+            .opening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        open_message(&dashboard.home, &sender, &id)
+    });
+    match opened.await {
+        Ok(Ok(view)) => json_reply(StatusCode::OK, &view),
+        Ok(Err((status, why))) => reply(status, "text/plain", why),
+        Err(error) => reply(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "text/plain",
+            error.to_string(),
+        ),
+    }
+}
+
+/// ADR 0008 decision 3. `CONFLICT` means a check refused and nothing was started; `BAD_GATEWAY` means
+/// Herdr failed. It works while `dispatch.enabled` is off, because the click is the owner's own action.
+fn open_message(home: &Path, sender: &str, id: &str) -> Result<Value, (StatusCode, String)> {
+    let refuse = |why: String| (StatusCode::CONFLICT, why);
+    let policy = Policy::load(home).map_err(refuse)?;
+    let herdr_policy = policy.dispatch_policy().map_err(refuse)?.herdr;
+    if !herdr_policy.open {
+        return Err(refuse("dispatch.herdr.open is off in policy.json".into()));
+    }
+    let store = Store::open(home).map_err(|error| refuse(error.to_string()))?;
+    let message = store
+        .inbox_message(sender, id)
+        .map_err(|error| refuse(error.to_string()))?
+        .ok_or_else(|| refuse("this message isn't in the inbox".into()))?;
+    if !peer_allowed(&message.sender, &policy, &store) {
+        return Err(refuse(
+            "the sender is no longer in policy allowed_peers".into(),
+        ));
+    }
+    if store
+        .is_acked(&message.sender, &message.id)
+        .map_err(|error| refuse(error.to_string()))?
+    {
+        return Err(refuse("this message is already acknowledged".into()));
+    }
+    let folder = message_folder(home, &policy, &message).map_err(refuse)?;
+
+    let tab = open_tab_name(&message);
+    let opened = herdr::open_session(&herdr_policy, &folder, &tab, &open_prompt(&message));
+    let decision = match &opened {
+        Ok(Opened::New) => "open: opened".to_owned(),
+        Ok(Opened::Shown) => "open: shown".to_owned(),
+        Err(why) => format!("open: failed: {why}"),
+    };
+    let line = ledger_line(
+        &message.sender,
+        &message,
+        "herdr",
+        &decision,
+        Some(&message.text),
+        None,
+        None,
+    );
+    let _ = append_ledger(home, &line);
+    let result = match opened {
+        Ok(Opened::New) => "opened",
+        Ok(Opened::Shown) => "shown",
+        Err(why) => return Err((StatusCode::BAD_GATEWAY, why)),
+    };
+    Ok(json!({ "result": result, "tab": tab }))
+}
+
+/// The folder a message is about: its checkout, else the owner's `workspaces` entry for its project.
+/// `default_workspace` isn't a match, so it never decides where a session opens.
+fn message_folder(home: &Path, policy: &Policy, message: &Message) -> Result<PathBuf, String> {
+    let why = match crate::consumer::checkout_folder(home, policy, message) {
+        Some(Ok(folder)) => return Ok(folder),
+        Some(Err(why)) => why,
+        None => "the message names no checkout".to_owned(),
+    };
+    resolve_workspace(message.project.as_deref(), &policy.workspaces, None)
+        .map(|workspace| workspace.path.clone())
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| format!("no folder on this PC matches this message: {why}, and workspaces has no folder for its project"))
 }
 
 /// The kill switch: sets `dispatch.enabled` in `policy.json` and changes nothing else. The
@@ -252,6 +381,13 @@ fn dispatch_state(home: &Path) -> (Option<bool>, Option<String>) {
         ),
         Err(error) => (None, Some(error)),
     }
+}
+
+/// Whether the page may offer **Open in Herdr**.
+fn herdr_open(home: &Path) -> bool {
+    Policy::load(home)
+        .and_then(|policy| policy.dispatch_policy())
+        .is_ok_and(|dispatch| dispatch.herdr.open)
 }
 
 pub use mail_core::js::iso;
@@ -320,6 +456,7 @@ fn try_snapshot(home: &Path) -> Result<Value, String> {
             (message.created_at, json!({
                 "status": if *acked { "acked" } else { "new" }, "source": "peer",
                 "message": { "created_at": iso(message.created_at), "sender": name_of(&message.sender), "type": "inbox",
+                    "id": message.id, "fingerprint": message.sender,
                     "body": { "text": message.text }, "conversation_id": message.conversation_id, "project": message.project },
             }))
         })
@@ -409,7 +546,7 @@ fn try_snapshot(home: &Path) -> Result<Value, String> {
         "hosts": hosts,
         "runs": runs,
         "mailer": { "running": running },
-        "dispatch": { "enabled": dispatch, "policy_error": policy_error },
+        "dispatch": { "enabled": dispatch, "policy_error": policy_error, "herdr_open": herdr_open(home) },
     }))
 }
 

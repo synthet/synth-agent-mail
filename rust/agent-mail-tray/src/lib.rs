@@ -4,6 +4,7 @@
 
 pub mod consumer;
 pub mod dashboard;
+pub mod herdr;
 pub mod live;
 pub mod relay;
 pub mod runner;

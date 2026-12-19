@@ -73,13 +73,36 @@ Prerequisites:
 
 To stop it, set `"enabled": false` in the `dispatch` section. That takes effect on the next poll, without restarting the task. To remove it, run `schtasks /Delete /TN "agent-mail dispatch"`. Only one instance runs, through `dispatch.lock`; a lock left by a dead process is replaced.
 
+## Open a session for a message (Rust tray)
+
+The tray's dashboard can open a Claude session in [Herdr](architecture/0008-herdr-local-sessions.md) for a received
+message. It is off until you add this to the `dispatch` section of `policy.json`. Upgrade all three programs first,
+because older builds refuse the file:
+
+```json
+"herdr": { "open": true }
+```
+
+Unacknowledged messages then have an **Open in Herdr** button. A click opens a tab in the space `agent-mail` on this PC
+and starts `claude` in the message's project folder. The session is asked to read the message, propose a plan, and ask you
+before it acts. A second click for the same conversation brings that tab forward.
+
+- The Herdr window must be open.
+- The folder comes from the message's checkout (`checkout_roots`), else from the `workspaces` entry for its project.
+  `default_workspace` isn't used. Without a match, nothing opens.
+- It works while dispatch is off. The sender must still be in `allowed_peers`.
+- If another session is already live in that folder, later mail for the checkout can't tell the two apart and wakes neither.
+  Close the one you don't need.
+- If Herdr isn't in its usual install folder, set `app_command` to the absolute path of `herdr-app`.
+- Each open is a line in `ledger.jsonl` with the tool `herdr`.
+
 ## Direct sends with Herdr
 
 If your PCs are linked in [Herdr](architecture/0008-herdr-local-sessions.md), you can type into a session on another PC:
 
 ```powershell
 hc ls                                          # terminals here and on linked machines, such as desk/t3
-hc send --if idle desk/t3 "Is the build green?"
+hc send --if idle desk/t3 "From the desk PC, for Sam: is the build green?"
 ```
 
 The text arrives as if the user of that session had typed it. It skips `policy.json`, isn't stored in an inbox, and gets no
