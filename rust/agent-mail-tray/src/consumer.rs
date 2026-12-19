@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mail_core::dispatch::{
-    append_ledger, compute_answer, decide, ledger_line, live_notice, run_prompt, CheckoutMatch,
-    Context, Decision, DispatchPolicy, LiveSession, Tier, WakeTarget, WakeVia, CLAUDE_CODE,
+    append_ledger, compute_answer, decide, ledger_line, live_notice, run_prompt, typed_notice,
+    CheckoutMatch, Context, Decision, DispatchPolicy, LiveSession, Tier, WakeTarget, WakeVia,
+    CLAUDE_CODE,
 };
 use mail_core::envelope::{AgentMeta, Message};
 use mail_core::outbox::Delivery;
@@ -130,9 +131,10 @@ pub fn tick_in(
         store.record_backlog()?;
         return Ok(Vec::new());
     }
-    // Live sessions are read only when the owner turned on live delivery or the relay; with both off,
+    // Live sessions are read only when the owner turned on the pipe, the relay or Herdr; with all off,
     // routing is exactly what it was before ADR 0006.
-    let live = match (dispatch.live.enabled || dispatch.live.relay, sessions) {
+    let wakes = dispatch.live.enabled || dispatch.live.relay || dispatch.herdr.wake;
+    let live = match (wakes, sessions) {
         (true, Some(dir)) => crate::live::live_sessions(dir),
         _ => Vec::new(),
     };
@@ -252,6 +254,18 @@ pub fn tick_in(
                         dispatch.claude_env_file.as_deref(),
                     )
                 };
+                let type_notice = |session: &crate::live::ClaudeSession| {
+                    let Some(dir) = sessions else {
+                        return "herdr: no session records".to_owned();
+                    };
+                    typed(crate::herdr::wake_session(
+                        &dispatch.herdr,
+                        dir,
+                        session,
+                        &live,
+                        &typed_notice(&message),
+                    ))
+                };
                 let outcome = match &target {
                     WakeTarget::ClaudeSession { session_id, .. } => {
                         match live
@@ -267,27 +281,64 @@ pub fn tick_in(
                                     }
                                     _ => None,
                                 };
-                                match (direct, dispatch.live.relay) {
-                                    (Some(Ok(())), _) => "written".to_owned(),
-                                    (Some(Err(error)), true) => {
-                                        format!(
-                                            "{error}; {}",
-                                            relay(crate::relay::Addressee::Session(session))
-                                        )
+                                if let Some(Ok(())) = direct {
+                                    "written".to_owned()
+                                } else {
+                                    let failed = direct.and_then(Result::err);
+                                    let relayed = dispatch
+                                        .live
+                                        .relay
+                                        .then(|| relay(crate::relay::Addressee::Session(session)));
+                                    let undelivered = failed
+                                        .as_ref()
+                                        .is_none_or(|error| error.surely_not_written())
+                                        && relayed.as_deref().is_none_or(relay_never_ran);
+                                    let typed = (undelivered && dispatch.herdr.wake)
+                                        .then(|| type_notice(session));
+                                    let tried: Vec<String> =
+                                        [failed.map(|error| error.to_string()), relayed, typed]
+                                            .into_iter()
+                                            .flatten()
+                                            .collect();
+                                    if tried.is_empty() {
+                                        "live delivery is off".to_owned()
+                                    } else {
+                                        tried.join("; ")
                                     }
-                                    (Some(Err(error)), false) => error.to_string(),
-                                    (None, true) => {
-                                        relay(crate::relay::Addressee::Session(session))
-                                    }
-                                    (None, false) => "live delivery is off".to_owned(),
                                 }
                             }
                         }
                     }
-                    WakeTarget::Claude { name, .. } if dispatch.live.relay => {
-                        relay(crate::relay::Addressee::Name(name))
+                    WakeTarget::Claude { name, .. } => {
+                        let relayed = dispatch
+                            .live
+                            .relay
+                            .then(|| relay(crate::relay::Addressee::Name(name)));
+                        let named: Vec<_> = live
+                            .iter()
+                            .filter(|session| session.name.as_deref() == Some(name))
+                            .collect();
+                        match (relayed, named.as_slice()) {
+                            (relayed, [session])
+                                if dispatch.herdr.wake
+                                    && relayed.as_deref().is_none_or(relay_never_ran) =>
+                            {
+                                let typed = type_notice(session);
+                                relayed.map_or(typed.clone(), |why| format!("{why}; {typed}"))
+                            }
+                            (Some(relayed), _) => relayed,
+                            (None, _) if dispatch.herdr.wake => "no_target".to_owned(),
+                            (None, _) => "live delivery is off".to_owned(),
+                        }
                     }
-                    WakeTarget::Claude { .. } => "live delivery is off".to_owned(),
+                    WakeTarget::Herdr { terminal } if dispatch.herdr.wake => {
+                        typed(crate::herdr::wake_named(
+                            &dispatch.herdr,
+                            terminal,
+                            &typed_notice(&message),
+                        ))
+                    }
+                    WakeTarget::Herdr { .. } => "dispatch.herdr.wake is off".to_owned(),
                     // Codex wakes are not ported yet; the message waits in the inbox.
                     WakeTarget::Codex { .. } => "not available yet".to_owned(),
                 };
@@ -371,6 +422,19 @@ pub(crate) fn checkout_folder(
     Some(resolver.resolve(&want).map_err(|why| why.to_string()))
 }
 
+/// Relay outcomes that mean no process ran, so nothing can have been delivered.
+fn relay_never_ran(outcome: &str) -> bool {
+    matches!(outcome, "no_target" | "not_installed")
+}
+
+/// "typed", never "delivered": Herdr can't prove that the session read it.
+fn typed(result: Result<(), String>) -> String {
+    match result {
+        Ok(()) => "herdr: typed".to_owned(),
+        Err(why) => format!("herdr: {why}"),
+    }
+}
+
 fn describe(target: &WakeTarget) -> String {
     let via = |via: &WakeVia| match via {
         WakeVia::ToSession => "to_session",
@@ -382,6 +446,7 @@ fn describe(target: &WakeTarget) -> String {
         WakeTarget::Claude { via: v, .. } => format!("claude via {}", via(v)),
         WakeTarget::ClaudeSession { via: v, .. } => format!("claude-code via {}", via(v)),
         WakeTarget::Codex { via: v, .. } => format!("codex via {}", via(v)),
+        WakeTarget::Herdr { .. } => "herdr via destination".to_owned(),
     }
 }
 

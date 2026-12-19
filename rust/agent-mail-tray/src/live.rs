@@ -29,7 +29,20 @@ pub enum WriteError {
     Gone,
     NoKey,
     TooLong,
+    /// The inbox pipe could not be opened, so nothing was written.
+    NotOpened(String),
+    /// The write failed or took too long: part or all of it may have arrived.
     Failed(String),
+}
+
+impl WriteError {
+    /// Whether the session is still there and certainly got nothing, so another route can't repeat it.
+    pub fn surely_not_written(&self) -> bool {
+        matches!(
+            self,
+            WriteError::NoKey | WriteError::TooLong | WriteError::NotOpened(_)
+        )
+    }
 }
 
 impl std::fmt::Display for WriteError {
@@ -38,7 +51,9 @@ impl std::fmt::Display for WriteError {
             WriteError::Gone => write!(f, "the session ended or its record changed"),
             WriteError::NoKey => write!(f, "no readable peer key for the session"),
             WriteError::TooLong => write!(f, "notice longer than {MAX_NOTICE_BYTES} bytes"),
-            WriteError::Failed(why) => write!(f, "pipe write failed: {why}"),
+            WriteError::NotOpened(why) | WriteError::Failed(why) => {
+                write!(f, "pipe write failed: {why}")
+            }
         }
     }
 }
@@ -95,15 +110,17 @@ pub fn write_notice(dir: &Path, target: &ClaudeSession, notice: &str) -> Result<
     let endpoint = fresh.endpoint;
     let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let result = open(&endpoint).and_then(|mut pipe| {
-            pipe.write_all(frames.as_bytes())?;
-            pipe.flush()
-        });
-        let _ = sender.send(result.map_err(|error| error.kind().to_string()));
+        let result = match open(&endpoint) {
+            Err(error) => Err(WriteError::NotOpened(error.kind().to_string())),
+            Ok(mut pipe) => pipe
+                .write_all(frames.as_bytes())
+                .and_then(|()| pipe.flush())
+                .map_err(|error| WriteError::Failed(error.kind().to_string())),
+        };
+        let _ = sender.send(result);
     });
     match received.recv_timeout(WRITE_TIMEOUT) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(kind)) => Err(WriteError::Failed(kind)),
+        Ok(result) => result,
         Err(_) => Err(WriteError::Failed("timed out".into())),
     }
 }
@@ -277,7 +294,9 @@ mod tests {
         std::fs::remove_file(dir.path().join(format!("{pid}.ffff.key"))).unwrap();
         // Nobody listening: a failure whose text never carries the token.
         let error = write_notice(dir.path(), &target, "x").unwrap_err();
-        assert!(matches!(error, WriteError::Failed(_)), "{error:?}");
+        assert!(matches!(error, WriteError::NotOpened(_)), "{error:?}");
+        assert!(error.surely_not_written());
+        assert!(!WriteError::Failed("broken pipe".into()).surely_not_written());
         assert!(
             !error.to_string().contains("tok-123") && !format!("{error:?}").contains("tok-123")
         );

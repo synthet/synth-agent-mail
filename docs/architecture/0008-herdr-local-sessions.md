@@ -43,10 +43,13 @@ read-only automatic reply or waits in the inbox.
    Nothing opens by itself. A click is the owner's own action, so it works while `dispatch.enabled` is off.
 4. **Herdr is the last active way to wake a session.** For a Claude session the order is the pipe, the relay,
    then Herdr. Herdr is tried only when the first two are off or certainly didn't deliver. A relay that timed
-   out may have delivered, so it isn't followed by Herdr. Hook inject stays the fallback.
+   out may have delivered, and so may a pipe write that started and failed, so neither is followed by
+   Herdr. Hook inject stays the fallback.
 5. **A wake needs certainty about the terminal.** The terminal must be on this PC, its program must be a
    parent process of the session, and there must be exactly one. `hc send --if idle` types only while the
-   program reports `idle`. `--force` is never used, so a wake can't answer an open question.
+   program reports `idle`. `--force` is never used, so a wake can't answer an open question. A terminal
+   woken by name (decision 6) has no known session: it must be on this PC, carry exactly that name and be
+   idle.
 6. **Other agents by name.** A peer's `wake` may use harness `herdr`, with a terminal name that the owner
    chose as the destination. Addresses such as `t7` and `machine/name` are refused. This is how a Codex
    session can be woken.
@@ -64,7 +67,7 @@ In the `dispatch` section of `policy.json`:
 ```
 
 Both default to off, and only the owner turns them on. The optional `app_command` and `hc_command` are absolute
-paths, for when the programs aren't in Herdr's own install folders. Builds without this feature refuse a policy
+paths of `herdr-app` and `hc`, for when the programs aren't in Herdr's own install folders. Builds without this feature refuse a policy
 with unknown fields, so upgrade all three programs first.
 
 ## What was tested

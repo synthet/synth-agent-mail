@@ -97,7 +97,27 @@ before it acts. A second click for the same conversation brings that tab forward
   Close the one you don't need.
 - If Herdr isn't in its usual install folder, set `app_command` to the absolute path of `herdr-app`.
 - Each open is a line in `ledger.jsonl` with the tool `herdr`.
-- The `wake` and `hc_command` settings in the ADR come with a later change. This build refuses them.
+
+## Wake a session through Herdr (Rust tray)
+
+When dispatch is on, the tray can type a short fixed notice into an idle session in Herdr. It is the last route, after the
+pipe (`live.enabled`) and the relay (`live.relay`), and it is off until you add it to the `dispatch` section:
+
+```json
+"herdr": { "wake": true }
+```
+
+- It runs only if the other two are off or certainly delivered nothing. A relay that timed out may have delivered.
+- The terminal must be on this PC, hold exactly that one Claude session, and report `idle`. Otherwise nothing is typed, and
+  the next prompt in the session shows the mail as usual.
+- The notice names the message by its ids and says to read it with `fetch_inbox`. It arrives as if you had typed it, so it
+  starts a turn in that session.
+- If you have an unsent draft in that terminal, Herdr waits up to 60 seconds. The tray handles other mail after that.
+- To wake Codex or another agent, start it under a name, such as `hc run --bg --name codex-main codex --no-daemon`. Then set the
+  peer's `"wake": { "harness": "herdr", "destination": "codex-main" }`. Addresses such as `t7` are refused.
+- `ledger.jsonl` says `herdr: typed`, or why not. Herdr can't prove that the session read it.
+- If Herdr's background service is stopped, looking for the terminal starts it.
+- If `hc` isn't in its usual install folder, set `hc_command` to its absolute path.
 
 ## Direct sends with Herdr
 

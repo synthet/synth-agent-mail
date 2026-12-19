@@ -1,9 +1,11 @@
-//! Herdr on this PC (ADR 0008): opens a Claude session in a visible tab when the owner clicks.
+//! Herdr on this PC (ADR 0008): opens a Claude session in a visible tab when the owner clicks, and types
+//! a fixed notice into an idle session as the last way to wake it.
 //!
 //! Text typed into a terminal carries the user's authority, so nothing a peer wrote is passed here:
 //! callers give fixed words and checked ids. Herdr's answers are read strictly, and anything
 //! unexpected is a failure.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +13,7 @@ use std::time::{Duration, Instant};
 use mail_core::dispatch::HerdrPolicy;
 use serde_json::{json, Value};
 
+use crate::live::{is_alive, process_start, read_record, ClaudeSession};
 use crate::runner::{run_with_timeout, Spawned};
 
 /// One click makes at most a list, then a new tab or a few tries at focusing one: under 30 s in all.
@@ -28,24 +31,28 @@ pub enum Opened {
     Shown,
 }
 
-/// `herdr-app`: the owner's path, else Herdr's own install folder, else PATH.
-fn app_command(policy: &HerdrPolicy) -> PathBuf {
-    if let Some(path) = &policy.app_command {
+/// The owner's path, else Herdr's own install folder, else PATH.
+fn find(given: &Option<PathBuf>, folder: &str, name: &str) -> PathBuf {
+    if let Some(path) = given {
         return path.clone();
     }
     let installed = std::env::var_os("LOCALAPPDATA").map(|local| {
         Path::new(&local)
             .join("Programs")
-            .join("herdr-app")
-            .join("herdr-app.exe")
+            .join(folder)
+            .join(format!("{name}.exe"))
     });
     installed
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| "herdr-app".into())
+        .unwrap_or_else(|| name.into())
 }
 
 /// Runs one Herdr command and returns its JSON object, or one plain line saying what went wrong.
 fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
+    run_for(program, args, TIMEOUT)
+}
+
+fn run_for(program: &Path, args: &[&str], timeout: Duration) -> Result<Value, String> {
     // A missing `.cmd` would still start `cmd.exe`, so a given path is checked first.
     if program.is_absolute() && !program.is_file() {
         return Err("Herdr isn't installed here".into());
@@ -69,7 +76,7 @@ fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let (code, stdout) = match run_with_timeout(command, "", TIMEOUT) {
+    let (code, stdout, stderr) = match run_with_timeout(command, "", timeout) {
         Spawned::NotFound => return Err("Herdr isn't installed here".into()),
         Spawned::Failed => return Err("Herdr could not be started".into()),
         Spawned::TimedOut => {
@@ -77,11 +84,20 @@ fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
                 "Herdr did not answer in time; look at its window before trying again".into(),
             )
         }
-        Spawned::Exited { code, stdout, .. } => (code, stdout),
+        Spawned::Exited {
+            code,
+            stdout,
+            stderr,
+        } => (code, stdout, stderr),
     };
-    let answer = serde_json::from_str::<Value>(stdout.trim())
-        .ok()
-        .filter(Value::is_object)
+    // `hc` writes its errors to stderr, `herdr-app` to stdout.
+    let answer = [stdout, stderr]
+        .iter()
+        .find_map(|text| {
+            serde_json::from_str::<Value>(text.trim())
+                .ok()
+                .filter(Value::is_object)
+        })
         .ok_or("Herdr gave no usable answer; is its window open?")?;
     if let Some(error) = answer.get("error") {
         let text = error
@@ -106,7 +122,7 @@ pub fn open_session(
     name: &str,
     prompt: &str,
 ) -> Result<Opened, String> {
-    let app = app_command(policy);
+    let app = find(&policy.app_command, "herdr-app", "herdr-app");
     let list = run(&app, &["ls"])?;
     let spaces = list
         .get("spaces")
@@ -165,4 +181,155 @@ pub fn open_session(
         return Err("Herdr didn't confirm the new tab; look at its window".into());
     }
     Ok(Opened::New)
+}
+
+/// `hc send` waits up to 60 s while a person has an unsent draft, then pastes.
+const SEND_TIMEOUT: Duration = Duration::from_secs(75);
+
+/// Types `notice` into the terminal on this PC that certainly holds `session`, if it is idle.
+pub fn wake_session(
+    policy: &HerdrPolicy,
+    records: &Path,
+    session: &ClaudeSession,
+    live: &[ClaudeSession],
+    notice: &str,
+) -> Result<(), String> {
+    let hc = find(&policy.hc_command, "herdr-core", "hc");
+    let parents = parents();
+    let chain = ancestry(session.pid, &parents);
+    let list = run(&hc, &["ls", "--json"])?;
+    let addresses = list
+        .get("terminals")
+        .and_then(Value::as_array)
+        .ok_or("Herdr listed no terminals")?
+        .iter()
+        .filter_map(|terminal| terminal.get("address")?.as_str())
+        .filter(|address| local_address(address));
+    let mut found = Vec::new();
+    for address in addresses {
+        let terminal = run(&hc, &["get", address, "--json"])?;
+        let pid = terminal
+            .get("pid")
+            .and_then(Value::as_u64)
+            .and_then(|pid| u32::try_from(pid).ok());
+        if pid.is_some_and(|pid| chain.contains(&pid)) {
+            found.push((pid, terminal));
+        }
+    }
+    let [(Some(pid), terminal)] = found.as_slice() else {
+        return Err(match found.len() {
+            0 => "the session isn't in a Herdr terminal".into(),
+            _ => "several terminals could hold the session".into(),
+        });
+    };
+    if terminal.pointer("/status/app").and_then(Value::as_str) != Some("claude-code") {
+        return Err("the terminal doesn't report Claude Code".into());
+    }
+    let sharing = live
+        .iter()
+        .filter(|other| ancestry(other.pid, &parents).contains(pid))
+        .count();
+    if sharing != 1 {
+        return Err("several sessions run in that terminal".into());
+    }
+    // The same process can have moved on to another session meanwhile (/clear, resume).
+    let same = read_record(records, session.pid)
+        .is_some_and(|fresh| fresh.session_id == session.session_id && is_alive(&fresh));
+    if !same {
+        return Err("the session is gone".into());
+    }
+    type_if_idle(&hc, terminal, notice)
+}
+
+/// Types `notice` into the terminal the owner named, if it is on this PC and its agent is idle.
+pub fn wake_named(policy: &HerdrPolicy, name: &str, notice: &str) -> Result<(), String> {
+    let hc = find(&policy.hc_command, "herdr-core", "hc");
+    let terminal = run(&hc, &["get", name, "--json"])?;
+    if terminal.get("name").and_then(Value::as_str) != Some(name) {
+        return Err("no terminal has that name".into());
+    }
+    type_if_idle(&hc, &terminal, notice)
+}
+
+fn local_address(address: &str) -> bool {
+    !address.is_empty()
+        && !address.starts_with('-')
+        && address.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String> {
+    let address = terminal
+        .get("address")
+        .and_then(Value::as_str)
+        .filter(|address| local_address(address))
+        .ok_or("the terminal isn't on this PC")?;
+    if terminal.get("state").and_then(Value::as_str) != Some("live") {
+        return Err("the terminal has finished".into());
+    }
+    let state = terminal.pointer("/status/state").and_then(Value::as_str);
+    if state != Some("idle") {
+        return Err("the session isn't idle".into());
+    }
+    // `--if idle` checks again at the moment of typing. Never `--force`.
+    let sent = run_for(
+        hc,
+        &["send", "--json", "--if", "idle", address, notice],
+        SEND_TIMEOUT,
+    )?;
+    match sent.get("turn") {
+        Some(_) => Ok(()),
+        None => Err("Herdr didn't confirm the notice".into()),
+    }
+}
+
+/// `pid` and its parent processes, nearest first.
+fn ancestry(pid: u32, parents: &HashMap<u32, u32>) -> Vec<u32> {
+    let mut chain = vec![pid];
+    let mut child = pid;
+    while let Some(&parent) = parents.get(&child) {
+        // A parent that ended can have its number reused by a younger process: that isn't a parent.
+        let older = match (process_start(parent), process_start(child)) {
+            (Some(parent), Some(child)) => parent <= child,
+            _ => false,
+        };
+        if chain.contains(&parent) || !older {
+            break;
+        }
+        chain.push(parent);
+        child = parent;
+    }
+    chain
+}
+
+/// The parent of every process on this PC.
+#[cfg(windows)]
+fn parents() -> HashMap<u32, u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut table = HashMap::new();
+    // SAFETY: the handle is checked and closed, and the entry's size is set as the API requires.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return table;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            table.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    table
+}
+
+/// Elsewhere only a terminal whose own program is the session can be matched.
+#[cfg(not(windows))]
+fn parents() -> HashMap<u32, u32> {
+    HashMap::new()
 }
