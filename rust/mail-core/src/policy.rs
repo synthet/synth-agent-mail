@@ -249,8 +249,9 @@ pub fn check_outbound(
     Ok(())
 }
 
-/// A recipient matches by exact entry, or through its contact's fingerprint or name.
-fn peer_allowed(recipient: &str, policy: &Policy, store: &Store) -> bool {
+/// A recipient matches by exact entry, or through its contact's fingerprint or name. This decides
+/// who may get outbound data: messages, and the answer to a status request.
+pub fn peer_allowed(recipient: &str, policy: &Policy, store: &Store) -> bool {
     let allowed: Vec<String> = policy
         .allowed_peers
         .iter()
