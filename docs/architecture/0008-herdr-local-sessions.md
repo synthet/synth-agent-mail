@@ -54,7 +54,8 @@ read-only automatic reply or waits in the inbox.
    `hc send` holds back while a person types, but 60 seconds after their last key it pastes into an unsent
    draft and submits both. So a notice is typed only if Claude Code's input line is visibly empty, and a
    screen that isn't recognised counts as a draft. Text typed after that check is covered by stopping
-   `hc send` after 20 seconds, which cancels it. `hc` also ends if the tray does. This relies on Herdr's `draft_wait` being at least 30
+   `hc send` after 20 seconds, which cancels it. On Windows, `hc`
+   also ends if the tray does. This relies on Herdr's `draft_wait` being at least 30
    seconds (60 by default). Other agents' input lines can't be checked, so nothing is typed there.
 6. **Other agents by name.** A peer's `wake` may use harness `herdr`, with a terminal name that the owner
    chose as the destination. Addresses such as `t7` and `machine/name` are refused. For now the terminal
@@ -93,7 +94,7 @@ On 2026-12-19, in a temporary terminal running a program that only echoes its in
 - A send into an unsent draft, with `hc` stopped after 20 seconds, never arrived.
 - With nothing typed beforehand, a send arrived within a second.
 
-Not tested: other versions, other systems, and typing a notice into a working session.
+These sends ran without `--if idle`. Not tested: typing while a send is already held, other versions, other systems, and typing a notice into a working session.
 
 ## Consequences
 

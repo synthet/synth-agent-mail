@@ -122,7 +122,8 @@ pipe (`live.enabled`) and the relay (`live.relay`), and it is off until you add 
 - Codex and other agents can't be woken this way, because the tray can't check their input line for an unsent draft.
 - `ledger.jsonl` says `herdr: typed`, or why not. Herdr can't prove that the session read it.
 - If Herdr's background service is stopped, looking for the terminal starts it.
-- If `hc` isn't in its usual install folder, set `hc_command` to its absolute path.
+- If `hc` isn't in its usual install folder, set `hc_command` to the absolute path of `hc.exe` itself, not of a script that
+  starts it. With a script, a notice held back by your typing could outlive the tray and be sent with your text.
 
 ## Direct sends with Herdr
 
