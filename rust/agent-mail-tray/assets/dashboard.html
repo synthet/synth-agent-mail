@@ -107,6 +107,9 @@
     border-right: 1px solid var(--color-border-muted);
   }
   .sidebar-action { padding: 12px; border-bottom: 1px solid var(--color-border-muted); }
+  .confirm .btn + .btn { margin-top: 8px; }
+  .confirm { margin-top: 8px; padding: 8px; border: 1px solid var(--color-warning); border-radius: 6px; }
+  .confirm p { margin: 0 0 8px; font-size: 12px; color: var(--color-text-primary); }
   .sidebar-scroll { flex: 1; overflow: auto; padding: 8px; }
   .side-label {
     padding: 0 4px;
@@ -354,6 +357,12 @@
     <div class="sidebar-action">
       <button id="toggle" class="btn" type="button">Pause</button>
       <button id="dispatch" class="btn" type="button" title="Kill switch: dispatch.enabled in policy.json" hidden>Dispatch</button>
+      <div id="dispatch-confirm" class="confirm" role="group" aria-labelledby="dispatch-question" hidden>
+        <p id="dispatch-question">Turn dispatch on? Received mail from the peers listed in policy.json can then start paid runs on this PC without asking you again.</p>
+        <button id="dispatch-yes" class="btn" type="button">Turn on</button>
+        <button id="dispatch-cancel" class="btn" type="button">Cancel</button>
+      </div>
+      <p id="dispatch-changed" class="side-meta" hidden></p>
     </div>
     <div class="sidebar-scroll">
       <div class="side-label">Status</div>
@@ -516,6 +525,7 @@
 
     var err = $('err');
     var problems = [d.mailbox.fatal, d.remote_error, d.agents_error].filter(Boolean);
+    if (switchWarning) problems.push(switchWarning);
     err.hidden = problems.length === 0;
     clear(err);
     problems.forEach(function (p) { err.appendChild(el('div', p)); });
@@ -624,22 +634,41 @@
     });
   }
   var dispatchEnabled = null;
+  var switchWarning = null;
+  function askDispatch(open) { $('dispatch-confirm').hidden = !open; }
   function renderDispatch(dispatch) {
     var button = $('dispatch'); if (!button) return;
-    if (!dispatch || dispatch.enabled === null) { button.hidden = true; return; }
-    dispatchEnabled = dispatch.enabled;
-    button.hidden = false;
+    var changed = $('dispatch-changed');
+    dispatchEnabled = dispatch ? dispatch.enabled : null;
+    if (dispatchEnabled !== false) askDispatch(false);
+    changed.hidden = button.hidden = dispatchEnabled === null;
+    if (button.hidden) return;
+    var last = dispatch.last_change;
+    var when = last ? (last.enabled ? 'on' : 'off') + ', ' + new Date(last.at).toLocaleString() + ', from the ' + last.source : '';
+    changed.textContent = !last ? 'No change recorded yet'
+      : last.enabled === dispatch.enabled ? 'Last changed: ' + when
+      : 'Last recorded change: ' + when + '. Changed elsewhere since, such as in policy.json.';
     button.textContent = dispatch.enabled ? 'Dispatch: on' : 'Dispatch: off';
   }
-  if ($('dispatch')) $('dispatch').addEventListener('click', function () {
-    if (dispatchEnabled === null) return;
+  function switchDispatch(wanted) {
+    askDispatch(false);
+    switchWarning = null;
     fetch('/api/dispatch', { method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Agent-Mail-Action': '1' },
-      body: JSON.stringify({ enabled: !dispatchEnabled }) })
-      .then(function (r) { if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); }); })
-      .then(load)
+      body: JSON.stringify(wanted) })
+      .then(function (r) { if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); }); return r.json(); })
+      .then(function (done) { switchWarning = done.warning || null; load(); })
       .catch(function (e) { var err = $('err'); err.hidden = false; clear(err); err.appendChild(el('div', 'Kill switch: ' + e.message)); });
-  });
+  }
+  if ($('dispatch')) {
+    // Off is the kill switch, so it takes one click. On can start paid runs, so it asks first.
+    $('dispatch').addEventListener('click', function () {
+      if (dispatchEnabled === true) switchDispatch({ enabled: false });
+      else if (dispatchEnabled === false) { askDispatch(true); $('dispatch-cancel').focus(); }
+    });
+    $('dispatch-yes').addEventListener('click', function () { switchDispatch({ enabled: true, confirm: true }); });
+    $('dispatch-cancel').addEventListener('click', function () { askDispatch(false); $('dispatch').focus(); });
+  }
 
   function load() {
     fetch('/api/dashboard', { cache: 'no-store' })
