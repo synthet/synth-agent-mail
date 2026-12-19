@@ -460,6 +460,17 @@ impl Store {
         .collect()
     }
 
+    /// Whether a received message was acknowledged on this PC.
+    pub fn is_acked(&self, sender: &str, id: &str) -> Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM acks WHERE sender = ?1 AND id = ?2)",
+                params![sender, id],
+                |row| row.get(0),
+            )
+            .map_err(db)
+    }
+
     /// Records a verified advert. `hosts` is separate from `contacts`, so this never pins anyone.
     pub fn saw_host(
         &self,

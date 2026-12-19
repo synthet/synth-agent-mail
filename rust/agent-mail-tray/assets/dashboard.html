@@ -469,6 +469,7 @@
     }
     if (foot) box.appendChild(el('div', foot, 'run-foot'));
     parent.appendChild(box);
+    return box;
   }
   function applyFilter() {
     $('received').hidden = filter !== 'received';
@@ -548,7 +549,8 @@
       d.recent.forEach(function (r) {
         var m = r.message;
         var text = messageText(m.body);
-        card(recent, ['r', r.source, m.sender, m.created_at, m.conversation_id].join('|'), new Date(m.created_at).toLocaleTimeString(), m.sender, kindFor(r.status), r.status, text, (r.source ? r.source + ' · ' : '') + m.type + (m.task_id ? ' · task' : '') + ' · ' + m.conversation_id);
+        var box = card(recent, ['r', r.source, m.sender, m.created_at, m.conversation_id].join('|'), new Date(m.created_at).toLocaleTimeString(), m.sender, kindFor(r.status), r.status, text, (r.source ? r.source + ' · ' : '') + m.type + (m.task_id ? ' · task' : '') + ' · ' + m.conversation_id);
+        if (d.dispatch && d.dispatch.herdr_open && m.id && r.status === 'new') openButton(box, m);
       });
     }
 
@@ -566,6 +568,33 @@
     renderRuns(d.runs);
     renderDispatch(d.dispatch);
     applyFilter();
+  }
+
+  // Open in Herdr: what each message's button last said, kept across refreshes.
+  var opens = {};
+  function openButton(box, m) {
+    var key = m.fingerprint + '|' + m.id;
+    var state = opens[key] || (opens[key] = { busy: false, note: '' });
+    var row = el('div', null, 'run-foot');
+    var button = el('button', 'Open in Herdr', 'btn');
+    var note = el('span', state.note ? ' ' + state.note : '');
+    button.type = 'button';
+    button.disabled = state.busy;
+    button.title = 'Start a Claude session for this message in its project folder';
+    button.addEventListener('click', function () {
+      if (state.busy) return;
+      state.busy = true; state.note = 'Opening...';
+      button.disabled = true; note.textContent = ' ' + state.note;
+      fetch('/api/open', { method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Agent-Mail-Action': '1' },
+        body: JSON.stringify({ sender: m.fingerprint, id: m.id }) })
+        .then(function (r) { if (!r.ok) return r.text().then(function (t) { throw new Error(t || ('HTTP ' + r.status)); }); return r.json(); })
+        .then(function (o) { state.note = (o.result === 'shown' ? 'Already open in tab ' : 'Opened in tab ') + o.tab; })
+        .catch(function (e) { state.note = 'Not opened: ' + e.message; })
+        .then(function () { state.busy = false; load(); });
+    });
+    row.appendChild(button); row.appendChild(note);
+    box.appendChild(row);
   }
 
   // Rust tray additions: hosts the mailer found, and the dispatch kill switch.

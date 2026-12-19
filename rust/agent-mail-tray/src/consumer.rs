@@ -336,21 +336,10 @@ fn checkout_match(
     message: &Message,
     live: &[crate::live::ClaudeSession],
 ) -> (CheckoutMatch, Option<String>) {
-    let Some(checkout) = &message.checkout else {
-        return (CheckoutMatch::None, None);
-    };
-    let resolver = mail_core::checkout::Resolver {
-        home,
-        roots: &policy.checkout_roots,
-        aliases: &policy.origin_aliases,
-    };
-    let want = mail_core::checkout::RepoId {
-        roots: checkout.roots.clone(),
-        origin: checkout.origin.clone(),
-    };
-    let folder = match resolver.resolve(&want) {
-        Ok(folder) => folder,
-        Err(why) => return (CheckoutMatch::None, Some(why.to_string())),
+    let folder = match checkout_folder(home, policy, message) {
+        None => return (CheckoutMatch::None, None),
+        Some(Ok(folder)) => folder,
+        Some(Err(why)) => return (CheckoutMatch::None, Some(why)),
     };
     match crate::live::inside(live, &folder).as_slice() {
         [] => (
@@ -360,6 +349,26 @@ fn checkout_match(
         [only] => (CheckoutMatch::One(only.session_id.clone()), None),
         _ => (CheckoutMatch::Ambiguous, None),
     }
+}
+
+/// This PC's folder for the checkout a message names (ADR 0006 decision 3), or why there is none.
+/// `None` when the message names no checkout.
+pub(crate) fn checkout_folder(
+    home: &Path,
+    policy: &Policy,
+    message: &Message,
+) -> Option<Result<PathBuf, String>> {
+    let checkout = message.checkout.as_ref()?;
+    let resolver = mail_core::checkout::Resolver {
+        home,
+        roots: &policy.checkout_roots,
+        aliases: &policy.origin_aliases,
+    };
+    let want = mail_core::checkout::RepoId {
+        roots: checkout.roots.clone(),
+        origin: checkout.origin.clone(),
+    };
+    Some(resolver.resolve(&want).map_err(|why| why.to_string()))
 }
 
 fn describe(target: &WakeTarget) -> String {

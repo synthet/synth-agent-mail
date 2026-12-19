@@ -267,6 +267,7 @@ pub(crate) fn run_with_timeout(mut command: Command, input: &str, timeout: Durat
         let _ = stdin.write_all(input.as_bytes());
     }
     let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (sender, text) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buffer = Vec::new();
             if let Some(mut pipe) = pipe {
@@ -277,8 +278,9 @@ pub(crate) fn run_with_timeout(mut command: Command, input: &str, timeout: Durat
                 // Drain the rest so the child never blocks on a full pipe.
                 let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             }
-            String::from_utf8_lossy(&buffer).into_owned()
-        })
+            let _ = sender.send(String::from_utf8_lossy(&buffer).into_owned());
+        });
+        text
     };
     let stdout = read(
         child
@@ -306,12 +308,23 @@ pub(crate) fn run_with_timeout(mut command: Command, input: &str, timeout: Durat
             Err(_) => return Spawned::Failed,
         }
     };
+    // A process can exit and leave a child holding its pipes, so reading them is limited too.
+    let rest = |text: std::sync::mpsc::Receiver<String>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        text.recv_timeout(left.max(PIPE_GRACE))
+    };
+    let Ok(stdout) = rest(stdout) else {
+        return Spawned::TimedOut;
+    };
     Spawned::Exited {
         code,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout,
+        stderr: rest(stderr).unwrap_or_default(),
     }
 }
+
+/// The least time the output gets after the process has exited.
+const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 fn kill_tree(pid: u32) {
     #[cfg(windows)]
@@ -355,6 +368,21 @@ pub fn collected_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_child_that_keeps_the_output_open_cannot_hold_the_caller() {
+        let mut command = Command::new("cmd");
+        command
+            .args(["/d", "/c", "start", "/b", "ping", "-n", "15", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let ended = run_with_timeout(command, "", Duration::from_secs(1));
+        assert!(matches!(ended, Spawned::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
 
     fn request() -> RunRequest {
         RunRequest {
