@@ -6,15 +6,18 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mail_core::dispatch::HerdrPolicy;
 use serde_json::{json, Value};
 
 use crate::runner::{run_with_timeout, Spawned};
 
-/// Three calls at most serve one click, inside the dashboard's 60 s connection limit.
+/// One click makes at most a list, then a new tab or a few tries at focusing one: under 30 s in all.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Herdr lists a new tab a moment before it can focus it, so a refused focus is tried again this long.
+const FOCUS_FOR: Duration = Duration::from_secs(6);
+const REFUSED: &str = "Herdr refused: ";
 /// The Herdr space that holds the tabs the tray opens.
 const SPACE: &str = "agent-mail";
 
@@ -87,7 +90,7 @@ fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
             .as_str()
             .unwrap_or("unknown error");
         let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
-        return Err(format!("Herdr refused: {text}"));
+        return Err(format!("{REFUSED}{text}"));
     }
     if code != Some(0) {
         return Err("Herdr reported a failure".into());
@@ -109,10 +112,10 @@ pub fn open_session(
         .get("spaces")
         .and_then(Value::as_array)
         .ok_or("Herdr listed no spaces")?;
-    // `machine` is null for this PC. Other machines' tabs can have any name, so they don't count.
+    // `machine` is null for this PC, and must say so. Other machines' tabs can have any name.
     let local: Vec<&Value> = spaces
         .iter()
-        .filter(|space| space.get("machine").is_none_or(Value::is_null))
+        .filter(|space| space.get("machine").is_some_and(Value::is_null))
         .collect();
     let tab = local
         .iter()
@@ -125,8 +128,16 @@ pub fn open_session(
             .and_then(Value::as_str)
             .ok_or("the tab for this conversation has no terminal; close it and try again")?;
         let args = json!({ "terminal": terminal }).to_string();
-        run(&app, &["do", "agent.focus", &args])?;
-        return Ok(Opened::Shown);
+        let deadline = Instant::now() + FOCUS_FOR;
+        return loop {
+            match run(&app, &["do", "agent.focus", &args]) {
+                Ok(_) => break Ok(Opened::Shown),
+                Err(why) if !why.starts_with(REFUSED) || Instant::now() >= deadline => {
+                    break Err(why)
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(500)),
+            }
+        };
     }
 
     let folder = folder

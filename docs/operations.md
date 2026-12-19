@@ -88,6 +88,8 @@ and starts `claude` in the message's project folder. The session is asked to rea
 before it acts. A second click for the same conversation brings that tab forward.
 
 - The Herdr window must be open.
+- The session starts in your default permission mode. In auto mode it can act without a prompt, so the request to ask you
+  first is then an instruction to the session, not a lock.
 - The folder comes from the message's checkout (`checkout_roots`), else from the `workspaces` entry for its project.
   `default_workspace` isn't used. Without a match, nothing opens.
 - It works while dispatch is off. The sender must still be in `allowed_peers`.
@@ -95,6 +97,7 @@ before it acts. A second click for the same conversation brings that tab forward
   Close the one you don't need.
 - If Herdr isn't in its usual install folder, set `app_command` to the absolute path of `herdr-app`.
 - Each open is a line in `ledger.jsonl` with the tool `herdr`.
+- The `wake` and `hc_command` settings in the ADR come with a later change. This build refuses them.
 
 ## Direct sends with Herdr
 

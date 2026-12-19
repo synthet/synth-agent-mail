@@ -15,8 +15,8 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -43,6 +43,8 @@ const FAVICON: &[u8] = include_bytes!("../../../assets/favicon.ico");
 const CSP: &str = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
 const RECENT: usize = 40;
 const HOSTS_WITHIN_MS: u64 = 10 * 60_000;
+/// How long a click waits for an earlier one to finish.
+const OPEN_WAIT: Duration = Duration::from_secs(20);
 
 pub struct Dashboard {
     pub home: PathBuf,
@@ -184,34 +186,38 @@ async fn handle(
 }
 
 /// The guards every write shares: the action header, a loopback Origin, JSON, and a small body.
-async fn write_body(request: Request<Incoming>, port: u16) -> Result<Bytes, Reply> {
+async fn write_body(request: Request<Incoming>, port: u16) -> Result<Bytes, Box<Reply>> {
     if header(&request, "x-agent-mail-action") != Some("1")
         || !loopback_origin(header(&request, "origin"), port)
     {
-        return Err(reply(StatusCode::FORBIDDEN, "text/plain", "Forbidden"));
+        return Err(Box::new(reply(
+            StatusCode::FORBIDDEN,
+            "text/plain",
+            "Forbidden",
+        )));
     }
     if !header(&request, "content-type").is_some_and(|value| value.starts_with("application/json"))
     {
-        return Err(reply(
+        return Err(Box::new(reply(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "text/plain",
             "Expected application/json",
-        ));
+        )));
     }
     match Limited::new(request.into_body(), 256).collect().await {
         Ok(body) => Ok(body.to_bytes()),
-        Err(_) => Err(reply(
+        Err(_) => Err(Box::new(reply(
             StatusCode::PAYLOAD_TOO_LARGE,
             "text/plain",
             "Too large",
-        )),
+        ))),
     }
 }
 
 async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
     let body = match write_body(request, dashboard.port).await {
         Ok(body) => body,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     let Some(enabled) = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -238,7 +244,7 @@ async fn dispatch(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Repl
 async fn open(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
     let body = match write_body(request, dashboard.port).await {
         Ok(body) => body,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     let wanted = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -254,10 +260,24 @@ async fn open(request: Request<Incoming>, dashboard: Arc<Dashboard>) -> Reply {
         );
     };
     let opened = tokio::task::spawn_blocking(move || {
-        let _one = dashboard
-            .opening
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Waiting is limited so that the page gets its answer inside the connection limit, and no
+        // tab opens after the page has given up.
+        let give_up = Instant::now() + OPEN_WAIT;
+        let _one = loop {
+            match dashboard.opening.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() < give_up => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        "another message is still being opened; try again".to_owned(),
+                    ))
+                }
+            }
+        };
         open_message(&dashboard.home, &sender, &id)
     });
     match opened.await {
