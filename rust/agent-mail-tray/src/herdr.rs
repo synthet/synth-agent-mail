@@ -183,8 +183,13 @@ pub fn open_session(
     Ok(Opened::New)
 }
 
-/// `hc send` waits up to 60 s while a person has an unsent draft, then pastes.
-const SEND_TIMEOUT: Duration = Duration::from_secs(75);
+/// `hc send` holds back while a person types, but 60 s after their last key it submits their draft with
+/// the notice. Stopping `hc` cancels the send (tested with 0.1.23). Reading the screen and sending take at
+/// most 30 s together, so text typed after the draft check is never submitted.
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The limit for finding a session's terminal, however many terminals there are.
+const LOOKUP: Duration = Duration::from_secs(20);
 
 /// Types `notice` into the terminal on this PC that certainly holds `session`, if it is idle.
 pub fn wake_session(
@@ -197,7 +202,15 @@ pub fn wake_session(
     let hc = find(&policy.hc_command, "herdr-core", "hc");
     let parents = parents();
     let chain = ancestry(session.pid, &parents);
-    let list = run(&hc, &["ls", "--json"])?;
+    let deadline = Instant::now() + LOOKUP;
+    let ask = |args: &[&str]| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("finding the terminal took too long".to_owned());
+        }
+        run_for(&hc, args, left.min(TIMEOUT))
+    };
+    let list = ask(&["ls", "--json"])?;
     let addresses = list
         .get("terminals")
         .and_then(Value::as_array)
@@ -207,7 +220,7 @@ pub fn wake_session(
         .filter(|address| local_address(address));
     let mut found = Vec::new();
     for address in addresses {
-        let terminal = run(&hc, &["get", address, "--json"])?;
+        let terminal = ask(&["get", address, "--json"])?;
         let pid = terminal
             .get("pid")
             .and_then(Value::as_u64)
@@ -222,9 +235,6 @@ pub fn wake_session(
             _ => "several terminals could hold the session".into(),
         });
     };
-    if terminal.pointer("/status/app").and_then(Value::as_str) != Some("claude-code") {
-        return Err("the terminal doesn't report Claude Code".into());
-    }
     let sharing = live
         .iter()
         .filter(|other| ancestry(other.pid, &parents).contains(pid))
@@ -241,7 +251,7 @@ pub fn wake_session(
     type_if_idle(&hc, terminal, notice)
 }
 
-/// Types `notice` into the terminal the owner named, if it is on this PC and its agent is idle.
+/// Types `notice` into the terminal the owner named, if it is on this PC and Claude Code is idle there.
 pub fn wake_named(policy: &HerdrPolicy, name: &str, notice: &str) -> Result<(), String> {
     let hc = find(&policy.hc_command, "herdr-core", "hc");
     let terminal = run(&hc, &["get", name, "--json"])?;
@@ -266,9 +276,21 @@ fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String>
     if terminal.get("state").and_then(Value::as_str) != Some("live") {
         return Err("the terminal has finished".into());
     }
+    // Only Claude Code's input line can be checked for a draft, and a plain shell would run the notice.
+    if terminal.pointer("/status/app").and_then(Value::as_str) != Some("claude-code") {
+        return Err("the terminal doesn't report Claude Code".into());
+    }
     let state = terminal.pointer("/status/state").and_then(Value::as_str);
     if state != Some("idle") {
         return Err("the session isn't idle".into());
+    }
+    let screen = run(hc, &["read", address, "--json"])?;
+    let text = screen
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !input_is_empty(text) {
+        return Err("the input line isn't empty".into());
     }
     // `--if idle` checks again at the moment of typing. Never `--force`.
     let sent = run_for(
@@ -280,6 +302,19 @@ fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String>
         Some(_) => Ok(()),
         None => Err("Herdr didn't confirm the notice".into()),
     }
+}
+
+/// Whether Claude Code's input box, the last prompt sign on the screen, is one empty line between its
+/// two rules. Anything else, a screen this doesn't recognise included, counts as a draft.
+fn input_is_empty(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(at) = lines.iter().rposition(|line| line.starts_with('❯')) else {
+        return false;
+    };
+    let rule = |line: Option<&&str>| line.is_some_and(|line| line.starts_with("───"));
+    lines[at].trim_start_matches('❯').trim().is_empty()
+        && rule(at.checked_sub(1).and_then(|above| lines.get(above)))
+        && rule(lines.get(at + 1))
 }
 
 /// `pid` and its parent processes, nearest first.
@@ -332,4 +367,32 @@ fn parents() -> HashMap<u32, u32> {
 #[cfg(not(windows))]
 fn parents() -> HashMap<u32, u32> {
     HashMap::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::input_is_empty;
+
+    #[test]
+    fn only_an_input_box_that_is_visibly_empty_counts_as_empty() {
+        let rule = "────────────────── name ─";
+        let screen = |input: &str| {
+            format!("❯ an earlier prompt\n\n● Done.\n\n{rule}\n{input}\n{rule}\n  status line\n")
+        };
+        for empty in ["❯", "❯ ", "❯\u{a0}"] {
+            assert!(input_is_empty(&screen(empty)), "{empty:?}");
+        }
+        for draft in [
+            "❯ half a thou",
+            "❯ \n  second line",
+            "❯ first\n  second",
+            "> ",
+            "",
+        ] {
+            assert!(!input_is_empty(&screen(draft)), "{draft:?}");
+        }
+        assert!(!input_is_empty(""));
+        assert!(!input_is_empty("❯"));
+        assert!(!input_is_empty("❯ an earlier prompt\n● Done."));
+    }
 }

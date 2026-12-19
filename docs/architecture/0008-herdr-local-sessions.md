@@ -48,11 +48,17 @@ read-only automatic reply or waits in the inbox.
 5. **A wake needs certainty about the terminal.** The terminal must be on this PC, its program must be a
    parent process of the session, and there must be exactly one. `hc send --if idle` types only while the
    program reports `idle`. `--force` is never used, so a wake can't answer an open question. A terminal
-   woken by name (decision 6) has no known session: it must be on this PC, carry exactly that name and be
-   idle.
+   woken by name (decision 6) has no known session: it must be on this PC, carry exactly that name, report
+   Claude Code and be idle.
+
+   `hc send` holds back while a person types, but 60 seconds after their last key it pastes into an unsent
+   draft and submits both. So a notice is typed only if Claude Code's input line is visibly empty, and a
+   screen that isn't recognised counts as a draft. Text typed after that check is covered by stopping
+   `hc send` after 20 seconds, which cancels it. This relies on Herdr's `draft_wait` being at least 30
+   seconds (60 by default). Other agents' input lines can't be checked, so nothing is typed there.
 6. **Other agents by name.** A peer's `wake` may use harness `herdr`, with a terminal name that the owner
-   chose as the destination. Addresses such as `t7` and `machine/name` are refused. This is how a Codex
-   session can be woken.
+   chose as the destination. Addresses such as `t7` and `machine/name` are refused. For now the terminal
+   must run Claude Code (decision 5), so a Codex session can't be woken this way.
 7. **The ledger says `typed`, never `delivered`.** Herdr can't prove that the session read anything.
 8. **Direct sends between PCs stay manual.** `hc send` to another machine is documented in
    [operations](../operations.md#direct-sends-with-herdr) for when the user asks for it. The tray and the

@@ -85,6 +85,8 @@ fn pc() -> Pc {
          if exist garbage.txt echo not json\r\nif exist garbage.txt exit /b 0\r\n\
          if \"%~1\"==\"ls\" type ls.json\r\nif \"%~1\"==\"ls\" exit /b 0\r\n\
          if \"%~1\"==\"get\" type \"get-%~2.json\"\r\nif \"%~1\"==\"get\" exit /b 0\r\n\
+         if \"%~1\"==\"read\" type screen.json\r\nif \"%~1\"==\"read\" exit /b 0\r\n\
+         if exist hold.txt ping -n 100 127.0.0.1 >nul\r\n\
          if exist refuse.txt type refuse.txt 1>&2\r\nif exist refuse.txt exit /b 10\r\n\
          echo {\"turn\":3,\"status\":\"idle\"}\r\n",
     )
@@ -103,6 +105,7 @@ fn pc() -> Pc {
         terminal("t1", 4, "claude-code", "idle"),
         terminal("t2", std::process::id(), "claude-code", "idle"),
     ]);
+    pc.input("");
     // The first enabled pass only records the backlog.
     pc.policy(json!({ "herdr": { "wake": true } }));
     assert!(pc.tick().is_empty());
@@ -148,6 +151,16 @@ impl Pc {
         std::fs::write(
             self.path("ls.json"),
             json!({ "terminals": list }).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// What `hc read` shows: Claude Code's input box holding `text`.
+    fn input(&self, text: &str) {
+        let rule = "─".repeat(20);
+        std::fs::write(
+            self.path("screen.json"),
+            json!({ "text": format!("● Done.\n\n{rule}\n❯ {text}\n{rule}\n  status"), "complete": true }).to_string(),
         )
         .unwrap();
     }
@@ -308,6 +321,26 @@ fn busy_blocked_shared_unknown_or_finished_terminals_get_nothing() {
 }
 
 #[test]
+fn an_unsent_draft_is_never_typed_into() {
+    let mut pc = pc();
+    pc.input("please delete the old");
+    assert!(pc
+        .receive(true)
+        .ends_with("herdr: the input line isn't empty"));
+    std::fs::write(
+        pc.path("screen.json"),
+        json!({ "text": "a new look" }).to_string(),
+    )
+    .unwrap();
+    assert!(pc
+        .receive(true)
+        .ends_with("herdr: the input line isn't empty"));
+    assert!(pc.sends().is_empty(), "{:?}", pc.sends());
+    pc.input("");
+    assert!(pc.receive(true).ends_with("herdr: typed"));
+}
+
+#[test]
 fn two_sessions_in_one_terminal_get_nothing() {
     let mut pc = pc();
     pc.session("other");
@@ -367,24 +400,47 @@ fn a_terminal_the_owner_named_is_woken_by_name_only() {
         json!({ "herdr": { "wake": true } }),
         json!({ "wake": { "harness": "herdr", "destination": "codex-main" } }),
     );
-    let write = |pc: &Pc, name: Value, address: &str, state: &str| {
-        let mut terminal = terminal(address, 4, "codex", state);
+    let write = |pc: &Pc, name: Value, address: &str, app: Value, state: &str| {
+        let mut terminal = terminal(address, 4, "", state);
         terminal["name"] = name;
+        terminal["status"]["app"] = app;
         std::fs::write(pc.path("get-codex-main.json"), terminal.to_string()).unwrap();
     };
-    write(&pc, json!("codex-main"), "other-pc/t5", "idle");
+    let (name, claude) = (json!("codex-main"), json!("claude-code"));
+    write(&pc, name.clone(), "other-pc/t5", claude.clone(), "idle");
     assert!(pc.receive(false).contains("isn't on this PC"));
-    write(&pc, Value::Null, "t5", "idle");
+    write(&pc, Value::Null, "t5", claude.clone(), "idle");
     assert!(pc.receive(false).contains("no terminal has that name"));
-    write(&pc, json!("codex-main"), "t5", "blocked");
+    // Only Claude Code's input line can be checked for a draft. A plain shell would run the notice.
+    for app in [json!("codex"), json!(""), Value::Null] {
+        write(&pc, name.clone(), "t5", app, "idle");
+        assert!(pc.receive(false).contains("doesn't report Claude Code"));
+    }
+    write(&pc, name.clone(), "t5", claude.clone(), "blocked");
     assert!(pc.receive(false).contains("isn't idle"));
-    assert!(pc.sends().is_empty());
-    write(&pc, json!("codex-main"), "t5", "idle");
+    write(&pc, name, "t5", claude, "idle");
+    pc.input("half a thou");
+    assert!(pc.receive(false).contains("input line isn't empty"));
+    assert!(pc.sends().is_empty(), "{:?}", pc.sends());
+    pc.input("");
     assert_eq!(
         pc.receive(false),
         "wake: herdr via destination: herdr: typed"
     );
     assert!(pc.sends()[0].contains("t5"));
+}
+
+/// Text typed after the draft check is safe only if the send is over before Herdr's 60 s run out.
+#[test]
+fn a_send_that_herdr_holds_back_is_stopped_long_before_it_would_submit_a_draft() {
+    let mut pc = pc();
+    std::fs::write(pc.path("hold.txt"), "").unwrap();
+    let started = std::time::Instant::now();
+    let line = pc.receive(true);
+    let took = started.elapsed();
+    assert!(!line.contains("typed"), "{line}");
+    assert_eq!(pc.sends().len(), 1, "{:?}", pc.sends());
+    assert!(took < std::time::Duration::from_secs(40), "{took:?}");
 }
 
 #[test]
@@ -417,4 +473,45 @@ fn a_refusing_odd_hanging_or_missing_hc_leaves_a_line_and_the_consumer_carries_o
     assert!(pc.receive(true).contains("isn't installed"));
     std::fs::write(pc.path("hc.cmd"), hc).unwrap();
     assert!(pc.receive(true).ends_with("herdr: typed"));
+}
+
+#[test]
+fn a_session_that_changes_during_the_lookup_gets_nothing() {
+    let mut pc = pc();
+    let pid = pc.sessions[0].id();
+    let record = std::fs::read_to_string(pc.path("sessions").join(format!("{pid}.json"))).unwrap();
+    std::fs::write(
+        pc.path("swap.json"),
+        record.replace("work-session", "cleared-session"),
+    )
+    .unwrap();
+    let script = std::fs::read_to_string(pc.path("hc.cmd")).unwrap();
+    let swap = format!("if \"%~2\"==\"t2\" copy /y swap.json sessions\\{pid}.json >nul\r\n");
+    let get = "if \"%~1\"==\"get\" type";
+    assert!(script.contains(get));
+    std::fs::write(
+        pc.path("hc.cmd"),
+        script.replace(get, &format!("{swap}{get}")),
+    )
+    .unwrap();
+    assert!(pc.receive(true).ends_with("herdr: the session is gone"));
+    assert!(pc.sends().is_empty(), "{:?}", pc.sends());
+}
+
+#[test]
+fn a_pipe_write_that_stalls_is_not_followed_by_herdr() {
+    let mut pc = pc();
+    let pid = pc.sessions[0].id();
+    let key = pc.path("sessions").join(format!("{pid}.abc.key"));
+    std::fs::write(key, json!({ "peerToken": "tok" }).to_string()).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let _server = tokio::net::windows::named_pipe::ServerOptions::new()
+        .in_buffer_size(1)
+        .out_buffer_size(1)
+        .create(format!(r"\\.\pipe\LOCAL\nobody-{pid}"))
+        .unwrap();
+    pc.policy(json!({ "live": { "enabled": true }, "herdr": { "wake": true } }));
+    assert!(pc.receive(true).ends_with("pipe write failed: timed out"));
+    assert!(pc.calls().is_empty(), "{}", pc.calls());
 }
