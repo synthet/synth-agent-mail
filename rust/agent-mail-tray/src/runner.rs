@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -257,12 +257,91 @@ pub(crate) enum Spawned {
 }
 
 /// Spawns, writes the prompt to stdin, and waits; on timeout kills the whole process tree.
-pub(crate) fn run_with_timeout(mut command: Command, input: &str, timeout: Duration) -> Spawned {
-    let mut child = match command.spawn() {
+pub(crate) fn run_with_timeout(command: Command, input: &str, timeout: Duration) -> Spawned {
+    match spawn(command) {
+        Ok(child) => wait_for(child, input, timeout),
+        Err(failed) => failed,
+    }
+}
+
+/// Like `run_with_timeout`, but the program also ends when this process does, even by a crash.
+/// Programs that it starts itself are left alone.
+pub(crate) fn run_tied(command: Command, input: &str, timeout: Duration) -> Spawned {
+    let child = match spawn(command) {
         Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Spawned::NotFound,
-        Err(_) => return Spawned::Failed,
+        Err(failed) => return failed,
     };
+    #[cfg(windows)]
+    let (child, _tie) = {
+        let mut child = child;
+        match Tie::new(&child) {
+            Some(tie) => (child, tie),
+            // A quick program may have ended before it could be tied.
+            None if matches!(child.try_wait(), Ok(Some(_))) => {
+                return wait_for(child, input, timeout)
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Spawned::Failed;
+            }
+        }
+    };
+    wait_for(child, input, timeout)
+}
+
+/// A Windows job that ends its program when the last handle closes, which Windows does for a process
+/// that ended in any way.
+#[cfg(windows)]
+struct Tie(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Tie {
+    fn new(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        };
+        // SAFETY: the job handle is checked and owned by `Tie`, the structure and its size match the
+        // information class, and the child's handle stays open during the call.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let tie = Tie(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            );
+            (set != 0 && AssignProcessToJobObject(job, child.as_raw_handle()) != 0).then_some(tie)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Tie {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this job's own and is closed once.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+fn spawn(mut command: Command) -> Result<Child, Spawned> {
+    command.spawn().map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => Spawned::NotFound,
+        _ => Spawned::Failed,
+    })
+}
+
+fn wait_for(mut child: Child, input: &str, timeout: Duration) -> Spawned {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(input.as_bytes());
     }
@@ -382,6 +461,23 @@ mod tests {
         let ended = run_with_timeout(command, "", Duration::from_secs(1));
         assert!(matches!(ended, Spawned::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_tied_program_ends_when_its_tie_is_gone() {
+        let mut child = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let tie = Tie::new(&child).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none());
+        let started = Instant::now();
+        drop(tie);
+        child.wait().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     fn request() -> RunRequest {

@@ -43,13 +43,23 @@ read-only automatic reply or waits in the inbox.
    Nothing opens by itself. A click is the owner's own action, so it works while `dispatch.enabled` is off.
 4. **Herdr is the last active way to wake a session.** For a Claude session the order is the pipe, the relay,
    then Herdr. Herdr is tried only when the first two are off or certainly didn't deliver. A relay that timed
-   out may have delivered, so it isn't followed by Herdr. Hook inject stays the fallback.
+   out may have delivered, and so may a pipe write that started and failed, so neither is followed by
+   Herdr. Hook inject stays the fallback.
 5. **A wake needs certainty about the terminal.** The terminal must be on this PC, its program must be a
    parent process of the session, and there must be exactly one. `hc send --if idle` types only while the
-   program reports `idle`. `--force` is never used, so a wake can't answer an open question.
+   program reports `idle`. `--force` is never used, so a wake can't answer an open question. A terminal
+   woken by name (decision 6) has no known session: it must be on this PC, carry exactly that name, report
+   Claude Code, be idle and hold exactly one live Claude session.
+
+   `hc send` holds back while a person types, but 60 seconds after their last key it pastes into an unsent
+   draft and submits both. So a notice is typed only if Claude Code's input line is visibly empty, and a
+   screen that isn't recognised counts as a draft. Text typed after that check is covered by stopping
+   `hc send` after 20 seconds, which cancels it. On Windows, `hc`
+   also ends if the tray does. This relies on Herdr's `draft_wait` being at least 30
+   seconds (60 by default). Other agents' input lines can't be checked, so nothing is typed there.
 6. **Other agents by name.** A peer's `wake` may use harness `herdr`, with a terminal name that the owner
-   chose as the destination. Addresses such as `t7` and `machine/name` are refused. This is how a Codex
-   session can be woken.
+   chose as the destination. Addresses such as `t7` and `machine/name` are refused. For now the terminal
+   must run Claude Code (decision 5), so a Codex session can't be woken this way.
 7. **The ledger says `typed`, never `delivered`.** Herdr can't prove that the session read anything.
 8. **Direct sends between PCs stay manual.** `hc send` to another machine is documented in
    [operations](../operations.md#direct-sends-with-herdr) for when the user asks for it. The tray and the
@@ -64,7 +74,7 @@ In the `dispatch` section of `policy.json`:
 ```
 
 Both default to off, and only the owner turns them on. The optional `app_command` and `hc_command` are absolute
-paths, for when the programs aren't in Herdr's own install folders. Builds without this feature refuse a policy
+paths of `herdr-app` and `hc`, for when the programs aren't in Herdr's own install folders. Builds without this feature refuse a policy
 with unknown fields, so upgrade all three programs first.
 
 ## What was tested
@@ -78,7 +88,13 @@ On Windows 11 with `hc` 0.1.23, in temporary tabs:
 - With no space given, `tab.new` is documented to use the selected space, which can belong to another machine.
   The tray must therefore name a space on this PC.
 
-Not tested: other versions, other systems, and typing a notice into a working session.
+On 2026-12-19, in a temporary terminal running a program that only echoes its input:
+
+- A send into an unsent draft submitted the draft and the notice together after 60 seconds.
+- A send into an unsent draft, with `hc` stopped after 20 seconds, never arrived.
+- With nothing typed beforehand, a send arrived within a second.
+
+These sends ran without `--if idle`. Not tested: typing while a send is already held, other versions, other systems, and typing a notice into a working session.
 
 ## Consequences
 
