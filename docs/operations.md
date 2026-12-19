@@ -73,6 +73,23 @@ Prerequisites:
 
 To stop it, set `"enabled": false` in the `dispatch` section. That takes effect on the next poll, without restarting the task. To remove it, run `schtasks /Delete /TN "agent-mail dispatch"`. Only one instance runs, through `dispatch.lock`; a lock left by a dead process is replaced.
 
+## Direct sends with Herdr
+
+If your PCs are linked in [Herdr](architecture/0008-herdr-local-sessions.md), you can type into a session on another PC:
+
+```powershell
+hc ls                                          # terminals here and on linked machines, such as desk/t3
+hc send --if idle desk/t3 "Is the build green?"
+```
+
+The text arrives as if the user of that session had typed it. It skips `policy.json`, isn't stored in an inbox, and gets no
+acknowledgement. So:
+
+- An agent does this only when its user asks for it, and says in the text who is writing.
+- Never use `--force`, and never answer another session's question or permission prompt.
+- Send no secrets and no text copied from a peer's message.
+- Use agent-mail for handoffs, decisions and anything that must be kept or confirmed.
+
 ## Rust cutover (per PC)
 
 This is the T-10 step of [ADR 0005](architecture/0005-rust-mailer-tray-headless.md). It retires the TypeScript stack on one PC after the Rust tools have taken over its hooks and MCP. Each PC does its own cutover. Nobody changes another PC, and `dispatch.enabled` stays as the owner set it.

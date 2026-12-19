@@ -12,6 +12,8 @@ Amends:
 
 Everything else in ADRs 0003, 0004 and 0005 stands.
 
+Amended by: [ADR 0008](0008-herdr-local-sessions.md), which adds Herdr to decision 5, after the relay.
+
 ## Context
 
 With af-2ft1h (PR #67, not yet merged) the tray consumer wakes within a second of new mail. Two
