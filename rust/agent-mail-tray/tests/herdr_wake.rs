@@ -335,6 +335,16 @@ fn an_unsent_draft_is_never_typed_into() {
     assert!(pc
         .receive(true)
         .ends_with("herdr: the input line isn't empty"));
+    // Part of the screen is missing, or it can't be read at all.
+    pc.input("");
+    let partial = std::fs::read_to_string(pc.path("screen.json")).unwrap();
+    let partial = partial.replace("\"complete\":true", "\"complete\":false");
+    std::fs::write(pc.path("screen.json"), partial).unwrap();
+    assert!(pc
+        .receive(true)
+        .ends_with("herdr: the input line isn't empty"));
+    std::fs::write(pc.path("screen.json"), "not json").unwrap();
+    assert!(pc.receive(true).contains("no usable answer"));
     assert!(pc.sends().is_empty(), "{:?}", pc.sends());
     pc.input("");
     assert!(pc.receive(true).ends_with("herdr: typed"));
@@ -401,7 +411,7 @@ fn a_terminal_the_owner_named_is_woken_by_name_only() {
         json!({ "wake": { "harness": "herdr", "destination": "codex-main" } }),
     );
     let write = |pc: &Pc, name: Value, address: &str, app: Value, state: &str| {
-        let mut terminal = terminal(address, 4, "", state);
+        let mut terminal = terminal(address, std::process::id(), "", state);
         terminal["name"] = name;
         terminal["status"]["app"] = app;
         std::fs::write(pc.path("get-codex-main.json"), terminal.to_string()).unwrap();
@@ -418,6 +428,11 @@ fn a_terminal_the_owner_named_is_woken_by_name_only() {
     }
     write(&pc, name.clone(), "t5", claude.clone(), "blocked");
     assert!(pc.receive(false).contains("isn't idle"));
+    // Claude has ended and a shell is in front, but Herdr still reports the old status.
+    let mut ended = terminal("t5", 4, "claude-code", "idle");
+    ended["name"] = name.clone();
+    std::fs::write(pc.path("get-codex-main.json"), ended.to_string()).unwrap();
+    assert!(pc.receive(false).contains("no live Claude session"));
     write(&pc, name, "t5", claude, "idle");
     pc.input("half a thou");
     assert!(pc.receive(false).contains("input line isn't empty"));

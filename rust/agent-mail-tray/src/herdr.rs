@@ -14,7 +14,7 @@ use mail_core::dispatch::HerdrPolicy;
 use serde_json::{json, Value};
 
 use crate::live::{is_alive, process_start, read_record, ClaudeSession};
-use crate::runner::{run_with_timeout, Spawned};
+use crate::runner::{run_tied, Spawned};
 
 /// One click makes at most a list, then a new tab or a few tries at focusing one: under 30 s in all.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -76,7 +76,7 @@ fn run_for(program: &Path, args: &[&str], timeout: Duration) -> Result<Value, St
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let (code, stdout, stderr) = match run_with_timeout(command, "", timeout) {
+    let (code, stdout, stderr) = match run_tied(command, "", timeout) {
         Spawned::NotFound => return Err("Herdr isn't installed here".into()),
         Spawned::Failed => return Err("Herdr could not be started".into()),
         Spawned::TimedOut => {
@@ -184,9 +184,10 @@ pub fn open_session(
 }
 
 /// `hc send` holds back while a person types, but 60 s after their last key it submits their draft with
-/// the notice. Stopping `hc` cancels the send (tested with 0.1.23). Reading the screen and sending take at
-/// most 30 s together, so text typed after the draft check is never submitted.
+/// the notice. Stopping `hc` cancels the send (tested with 0.1.23), and `hc` ends with the tray. So a draft
+/// begun after the check is safe while reading the screen and sending take well under 60 s together.
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+const _: () = assert!(TIMEOUT.as_secs() + SEND_TIMEOUT.as_secs() <= 30);
 
 /// The limit for finding a session's terminal, however many terminals there are.
 const LOOKUP: Duration = Duration::from_secs(20);
@@ -235,30 +236,49 @@ pub fn wake_session(
             _ => "several terminals could hold the session".into(),
         });
     };
-    let sharing = live
-        .iter()
-        .filter(|other| ancestry(other.pid, &parents).contains(pid))
-        .count();
-    if sharing != 1 {
-        return Err("several sessions run in that terminal".into());
-    }
-    // The same process can have moved on to another session meanwhile (/clear, resume).
-    let same = read_record(records, session.pid)
-        .is_some_and(|fresh| fresh.session_id == session.session_id && is_alive(&fresh));
-    if !same {
-        return Err("the session is gone".into());
-    }
-    type_if_idle(&hc, terminal, notice)
+    let address = idle_address(terminal)?;
+    let session = only_session(*pid, live, &parents)?;
+    type_notice(&hc, address, records, session, notice)
 }
 
-/// Types `notice` into the terminal the owner named, if it is on this PC and Claude Code is idle there.
-pub fn wake_named(policy: &HerdrPolicy, name: &str, notice: &str) -> Result<(), String> {
+/// Types `notice` into the terminal the owner named, if it is on this PC and holds one idle Claude session.
+pub fn wake_named(
+    policy: &HerdrPolicy,
+    records: &Path,
+    name: &str,
+    live: &[ClaudeSession],
+    notice: &str,
+) -> Result<(), String> {
     let hc = find(&policy.hc_command, "herdr-core", "hc");
     let terminal = run(&hc, &["get", name, "--json"])?;
     if terminal.get("name").and_then(Value::as_str) != Some(name) {
         return Err("no terminal has that name".into());
     }
-    type_if_idle(&hc, &terminal, notice)
+    let address = idle_address(&terminal)?;
+    // Herdr can go on reporting Claude Code after it has ended and a shell is in front again.
+    let pid = terminal
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or("the terminal has no process")?;
+    let session = only_session(pid, live, &parents())?;
+    type_notice(&hc, address, records, session, notice)
+}
+
+/// The one live session that runs inside the terminal whose program is `pid`.
+fn only_session<'a>(
+    pid: u32,
+    live: &'a [ClaudeSession],
+    parents: &HashMap<u32, u32>,
+) -> Result<&'a ClaudeSession, String> {
+    let mut inside = live
+        .iter()
+        .filter(|session| ancestry(session.pid, parents).contains(&pid));
+    match (inside.next(), inside.next()) {
+        (Some(session), None) => Ok(session),
+        (None, _) => Err("no live Claude session runs in that terminal".into()),
+        _ => Err("several sessions run in that terminal".into()),
+    }
 }
 
 fn local_address(address: &str) -> bool {
@@ -267,7 +287,8 @@ fn local_address(address: &str) -> bool {
         && address.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String> {
+/// The address of a terminal on this PC in which Claude Code reports `idle`.
+fn idle_address(terminal: &Value) -> Result<&str, String> {
     let address = terminal
         .get("address")
         .and_then(Value::as_str)
@@ -284,13 +305,30 @@ fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String>
     if state != Some("idle") {
         return Err("the session isn't idle".into());
     }
+    Ok(address)
+}
+
+/// The last checks, then the only place that types. `session` is the one in the terminal.
+fn type_notice(
+    hc: &Path,
+    address: &str,
+    records: &Path,
+    session: &ClaudeSession,
+    notice: &str,
+) -> Result<(), String> {
     let screen = run(hc, &["read", address, "--json"])?;
     let text = screen
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !input_is_empty(text) {
+    if screen.get("complete") != Some(&Value::Bool(true)) || !input_is_empty(text) {
         return Err("the input line isn't empty".into());
+    }
+    // The same process can have moved on to another session meanwhile (/clear, resume), or ended.
+    let same = read_record(records, session.pid)
+        .is_some_and(|fresh| fresh.session_id == session.session_id && is_alive(&fresh));
+    if !same {
+        return Err("the session is gone".into());
     }
     // `--if idle` checks again at the moment of typing. Never `--force`.
     let sent = run_for(
@@ -304,17 +342,23 @@ fn type_if_idle(hc: &Path, terminal: &Value, notice: &str) -> Result<(), String>
     }
 }
 
-/// Whether Claude Code's input box, the last prompt sign on the screen, is one empty line between its
-/// two rules. Anything else, a screen this doesn't recognise included, counts as a draft.
+/// Whether Claude Code's input box is one empty line between its two rules, with nothing below it but
+/// its indented status lines. Anything else, a screen this doesn't recognise included, counts as a draft.
 fn input_is_empty(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().collect();
     let Some(at) = lines.iter().rposition(|line| line.starts_with('❯')) else {
         return false;
     };
     let rule = |line: Option<&&str>| line.is_some_and(|line| line.starts_with("───"));
+    // An old box can stay on the screen above the real input, a dialog or a shell prompt.
+    let status = |line: &&str| {
+        line.trim().is_empty()
+            || (line.starts_with("  ") && !line.contains("───") && !line.contains('❯'))
+    };
     lines[at].trim_start_matches('❯').trim().is_empty()
         && rule(at.checked_sub(1).and_then(|above| lines.get(above)))
         && rule(lines.get(at + 1))
+        && lines[at + 2..].iter().all(status)
 }
 
 /// `pid` and its parent processes, nearest first.
@@ -390,6 +434,15 @@ mod tests {
             "",
         ] {
             assert!(!input_is_empty(&screen(draft)), "{draft:?}");
+        }
+        for below in [
+            format!("{rule}\n! git push origin\n{rule}\n  status"),
+            format!("{rule}\n  the end of a long draft\n{rule}\n  status"),
+            "  Do you want to proceed?\n  ❯ 1. Yes\n    2. No".into(),
+            "PS D:\\x> del old".into(),
+            "$ rm old".into(),
+        ] {
+            assert!(!input_is_empty(&(screen("❯ ") + &below)), "{below:?}");
         }
         assert!(!input_is_empty(""));
         assert!(!input_is_empty("❯"));

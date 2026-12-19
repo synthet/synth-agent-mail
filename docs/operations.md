@@ -115,9 +115,9 @@ pipe (`live.enabled`) and the relay (`live.relay`), and it is off until you add 
 - If the session's input line isn't empty, nothing is typed. If you start typing just after that check, Herdr holds the
   notice back, and the tray cancels it after 20 seconds, so your text isn't submitted.
 - Don't set Herdr's `draft_wait` below 30 seconds (the default is 60). Herdr would then submit your text before the tray
-  cancels the notice.
+  cancels the notice. If the PC goes to sleep in those seconds, the same could happen when it wakes up.
 - Finding the terminal can take up to 20 seconds, the check 10 and sending 20. The tray handles other mail after that.
-- To always wake one terminal for a peer, start Claude Code under a name, such as `hc run --bg --name claude-main claude`.
+- To always wake one terminal for a peer, start Claude Code in Herdr under a name, such as `hc run --bg --name claude-main claude`.
   Then set the peer's `"wake": { "harness": "herdr", "destination": "claude-main" }`. Addresses such as `t7` are refused.
 - Codex and other agents can't be woken this way, because the tray can't check their input line for an unsent draft.
 - `ledger.jsonl` says `herdr: typed`, or why not. Herdr can't prove that the session read it.

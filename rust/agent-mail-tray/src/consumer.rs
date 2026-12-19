@@ -332,11 +332,15 @@ pub fn tick_in(
                         }
                     }
                     WakeTarget::Herdr { terminal } if dispatch.herdr.wake => {
-                        typed(crate::herdr::wake_named(
-                            &dispatch.herdr,
-                            terminal,
-                            &typed_notice(&message),
-                        ))
+                        sessions.map_or("herdr: no session records".to_owned(), |dir| {
+                            typed(crate::herdr::wake_named(
+                                &dispatch.herdr,
+                                dir,
+                                terminal,
+                                &live,
+                                &typed_notice(&message),
+                            ))
+                        })
                     }
                     WakeTarget::Herdr { .. } => "dispatch.herdr.wake is off".to_owned(),
                     // Codex wakes are not ported yet; the message waits in the inbox.
