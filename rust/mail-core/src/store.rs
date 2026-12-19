@@ -14,9 +14,10 @@ use serde::Serialize;
 use crate::envelope::{Envelope, Message};
 use crate::error::{invalid, Error, Result};
 use crate::identity::{fingerprint, validate_public, PublicIdentity};
+use crate::status::StatusSnapshot;
 
 pub const DB_FILE: &str = "mail.db";
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Applied in order to bring an older `mail.db` up to `SCHEMA_VERSION`.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -99,6 +100,19 @@ const MIGRATIONS: &[(i64, &str)] = &[
            message_id TEXT NOT NULL,
            acked_at   INTEGER NOT NULL,
            PRIMARY KEY (session_id, message_id)
+         );",
+    ),
+    (
+        // Each peer's last status answer, written by the mailer's poller and read by the tray
+        // (docs/specs/peer-status/spec.md, PS-4).
+        5,
+        "CREATE TABLE IF NOT EXISTS peer_status (
+           fingerprint   TEXT PRIMARY KEY,
+           state         TEXT NOT NULL,
+           snapshot_json TEXT,
+           fetched_at    INTEGER,
+           checked_at    INTEGER NOT NULL,
+           last_error    TEXT
          );",
     ),
 ];
@@ -199,6 +213,66 @@ pub struct Host {
     pub last_seen: u64,
     pub trusted: bool,
 }
+
+/// What asking a peer for its status gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeerAnswer {
+    Snapshot(Box<StatusSnapshot>),
+    /// A 404: an older build, or a peer that hasn't pinned or allowed this PC. It doesn't say which.
+    NotSupported,
+    /// No address answered.
+    Unreachable(String),
+    /// Something answered, but not with a snapshot this build accepts.
+    Error(String),
+}
+
+/// The outcome of the last status request to a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerState {
+    Ok,
+    NotSupported,
+    Unreachable,
+    Error,
+}
+
+impl PeerState {
+    fn as_str(self) -> &'static str {
+        match self {
+            PeerState::Ok => "ok",
+            PeerState::NotSupported => "not_supported",
+            PeerState::Unreachable => "unreachable",
+            PeerState::Error => "error",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "ok" => PeerState::Ok,
+            "not_supported" => PeerState::NotSupported,
+            "unreachable" => PeerState::Unreachable,
+            _ => PeerState::Error,
+        }
+    }
+}
+
+/// One `peer_status` row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PeerStatus {
+    pub fingerprint: String,
+    pub state: PeerState,
+    /// The last good snapshot, which may be older than `checked_at`.
+    pub snapshot: Option<StatusSnapshot>,
+    /// When `snapshot` was fetched.
+    pub fetched_at: Option<u64>,
+    /// When the peer was last asked.
+    pub checked_at: u64,
+    /// Why the last request failed. May quote the peer, so show it as text only.
+    pub last_error: Option<String>,
+}
+
+/// The longest `last_error` kept, in characters.
+const MAX_PEER_ERROR: usize = 200;
 
 /// What `receive` did with a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,6 +505,64 @@ impl Store {
             .map_err(db)?;
         rows.map(|row| row.map_err(db)).collect()
     }
+
+    /// Keeps what a status request gave. Anything but a snapshot leaves the last good one in place.
+    pub fn record_peer_status(&self, fp: &str, answer: &PeerAnswer, at: u64) -> Result<()> {
+        let (state, snapshot, error) = match answer {
+            PeerAnswer::Snapshot(snapshot) => {
+                (PeerState::Ok, Some(serde_json::to_string(snapshot)?), None)
+            }
+            PeerAnswer::NotSupported => (PeerState::NotSupported, None, None),
+            PeerAnswer::Unreachable(error) => (PeerState::Unreachable, None, Some(error)),
+            PeerAnswer::Error(error) => (PeerState::Error, None, Some(error)),
+        };
+        let error: Option<String> = error.map(|text| text.chars().take(MAX_PEER_ERROR).collect());
+        let fetched = snapshot.is_some().then_some(at as i64);
+        self.conn
+            .execute(
+                "INSERT INTO peer_status (fingerprint, state, snapshot_json, fetched_at, checked_at, last_error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (fingerprint) DO UPDATE SET state = excluded.state,
+                   snapshot_json = COALESCE(excluded.snapshot_json, peer_status.snapshot_json),
+                   fetched_at = COALESCE(excluded.fetched_at, peer_status.fetched_at),
+                   checked_at = excluded.checked_at, last_error = excluded.last_error",
+                params![fp, state.as_str(), snapshot, fetched, at as i64, error],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// The last status of every peer that is still pinned.
+    pub fn peer_statuses(&self) -> Result<Vec<PeerStatus>> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT fingerprint, state, snapshot_json, fetched_at, checked_at, last_error
+                 FROM peer_status WHERE fingerprint IN (SELECT fingerprint FROM contacts)
+                 ORDER BY fingerprint",
+            )
+            .map_err(db)?;
+        let rows = statement
+            .query_map([], |row| {
+                // A snapshot from a build with other fields can't be read: show none.
+                let snapshot = row
+                    .get::<_, Option<String>>(2)?
+                    .and_then(|json| serde_json::from_str(&json).ok());
+                Ok(PeerStatus {
+                    fingerprint: row.get(0)?,
+                    state: PeerState::parse(&row.get::<_, String>(1)?),
+                    fetched_at: row
+                        .get::<_, Option<i64>>(3)?
+                        .filter(|_| snapshot.is_some())
+                        .map(|at| at as u64),
+                    snapshot,
+                    checked_at: row.get::<_, i64>(4)? as u64,
+                    last_error: row.get(5)?,
+                })
+            })
+            .map_err(db)?;
+        rows.map(|row| row.map_err(db)).collect()
+    }
 }
 
 pub(crate) fn contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Contact>> {
@@ -455,7 +587,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_v3_mail_db_with_runs_upgrades_to_v4_and_keeps_its_rows() {
+    fn a_v4_mail_db_gets_the_peer_status_table_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = crate::Identity::generate("bob").unwrap().public();
+        let fp = {
+            let store = Store::open(dir.path()).unwrap();
+            // Back to what a v4 build left.
+            store
+                .conn
+                .execute_batch("DROP TABLE peer_status; PRAGMA user_version = 4;")
+                .unwrap();
+            store.trust(&peer, None, None).unwrap()
+        };
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.contacts().unwrap().len(), 1);
+        assert_eq!(store.peer_statuses().unwrap(), vec![]);
+        store
+            .record_peer_status(&fp, &PeerAnswer::NotSupported, 7)
+            .unwrap();
+        // Opening again keeps the row.
+        drop(store);
+        let rows = Store::open(dir.path()).unwrap().peer_statuses().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, PeerState::NotSupported);
+        assert_eq!(rows[0].checked_at, 7);
+    }
+
+    #[test]
+    fn a_newer_mail_db_is_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let newer = SCHEMA_VERSION + 1;
+        let set = |conn: &Connection| conn.pragma_update(None, "user_version", newer);
+        set(&Store::open(dir.path()).unwrap().conn).unwrap();
+        let error = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(
+            error.contains(&format!("schema version {newer} is newer")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_v3_mail_db_with_runs_upgrades_to_the_current_schema_and_keeps_its_rows() {
         let dir = tempfile::tempdir().unwrap();
         {
             // Build the v3 file the way an older build left it.
@@ -493,6 +665,7 @@ mod tests {
             .unwrap();
         assert_eq!((token, deadline), (None, None));
         assert_eq!(store.live_sessions().unwrap(), vec![]);
+        assert_eq!(store.peer_statuses().unwrap(), vec![]);
         // Opening again is a no-op.
         drop(store);
         assert!(Store::open(dir.path()).is_ok());

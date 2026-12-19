@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use mail_core::envelope::{Envelope, Message};
 use mail_core::outbox::OutboxRow;
 use mail_core::send::validate_endpoint;
-use mail_core::store::{now_ms, Store};
+use mail_core::store::{now_ms, Contact, Store};
 use mail_core::wire::{seal, verify_receipt};
 use mail_core::{Identity, PublicIdentity};
 use serde_json::{json, Value};
@@ -229,30 +229,15 @@ impl Outbox {
         Ok(true)
     }
 
-    /// The pinned contact and the endpoints to try for it: its saved address first, then
-    /// addresses recent scans saw, with loopback first for this PC's own addresses.
-    async fn endpoints_for(
-        &self,
-        recipient: &str,
-    ) -> Result<(mail_core::store::Contact, Vec<String>), BoxError> {
+    /// The pinned contact and the endpoints to try for it.
+    async fn endpoints_for(&self, recipient: &str) -> Result<(Contact, Vec<String>), BoxError> {
         let recipient = recipient.to_owned();
         let contact = self
             .store(move |store| store.contact(&recipient))
             .await?
             .ok_or("Unknown peer; discover and trust its verified fingerprint first")?;
-        let fp = contact.fingerprint.clone();
-        let seen = self
-            .store(move |store| store.endpoints_seen(&fp, now_ms().saturating_sub(SEEN_WITHIN_MS)))
-            .await?;
-        let mut candidates: Vec<String> = contact.endpoint.iter().cloned().collect();
-        candidates.extend(
-            seen.into_iter()
-                .filter(|endpoint| Some(endpoint) != contact.endpoint.as_ref()),
-        );
-        let endpoints = prefer_local_loopback(candidates)
-            .into_iter()
-            .filter(|endpoint| validate_endpoint(endpoint).is_ok())
-            .collect();
+        let found = contact.clone();
+        let endpoints = self.store(move |store| endpoints_of(store, &found)).await?;
         Ok((contact, endpoints))
     }
 
@@ -336,6 +321,23 @@ impl Outbox {
         }
         None
     }
+}
+
+/// The endpoints to try for a contact: its saved address first, then addresses recent scans saw,
+/// with loopback first for this PC's own addresses.
+pub(crate) fn endpoints_of(store: &Store, contact: &Contact) -> mail_core::Result<Vec<String>> {
+    let since = now_ms().saturating_sub(SEEN_WITHIN_MS);
+    let mut candidates: Vec<String> = contact.endpoint.iter().cloned().collect();
+    candidates.extend(
+        store
+            .endpoints_seen(&contact.fingerprint, since)?
+            .into_iter()
+            .filter(|endpoint| Some(endpoint) != contact.endpoint.as_ref()),
+    );
+    Ok(prefer_local_loopback(candidates)
+        .into_iter()
+        .filter(|endpoint| validate_endpoint(endpoint).is_ok())
+        .collect())
 }
 
 async fn read_limited(response: &mut reqwest::Response) -> Option<Vec<u8>> {
