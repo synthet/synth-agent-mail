@@ -4,7 +4,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
-use agent_mail_tray::dashboard::start;
+use agent_mail_tray::dashboard::{start, switch_dispatch, SwitchError, SwitchSource};
 use mail_core::envelope::{Envelope, Message, Origin};
 use mail_core::store::{now_ms, Store};
 use mail_core::Identity;
@@ -169,6 +169,132 @@ async fn serves_the_ts_shape_from_mail_db_on_loopback_only() {
     assert_eq!(get(port, "/health", Some("anything")).await.0, 200);
 }
 
+const TURN_ON: &str = r#"{"enabled":true,"confirm":true}"#;
+const TURN_OFF: &str = r#"{"enabled":false}"#;
+
+fn write_policy(home: &Path, enabled: bool) {
+    let policy = json!({
+        "allowed_peers": ["pc2"], "max_bytes": 4096, "forbid_action_requests": true,
+        "dispatch": { "enabled": enabled, "peers": {} }
+    });
+    std::fs::write(home.join("policy.json"), policy.to_string()).unwrap();
+}
+
+fn policy_enabled(home: &Path) -> Value {
+    let text = std::fs::read_to_string(home.join("policy.json")).unwrap();
+    serde_json::from_str::<Value>(&text).unwrap()["dispatch"]["enabled"].clone()
+}
+
+fn ledger(home: &Path) -> Vec<Value> {
+    std::fs::read_to_string(home.join("ledger.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn every_dispatch_change_is_logged_and_the_dashboard_shows_the_last_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home(dir.path());
+    write_policy(&home, false);
+    let (port, _server) = start(home.clone(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let last_change = || async {
+        let body = get(port, "/api/dashboard", None).await.1;
+        serde_json::from_str::<Value>(&body).unwrap()["dispatch"]["last_change"].clone()
+    };
+    assert_eq!(last_change().await, Value::Null, "nothing recorded yet");
+
+    let (status, body) = post_dispatch(port, TURN_ON, true, None).await;
+    assert_eq!(status, 200, "{body}");
+    let lines = ledger(&home);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["tool"], "dispatch:switch");
+    assert_eq!(lines[0]["decision"], "enabled");
+    assert_eq!(lines[0]["source"], "dashboard");
+    assert!(lines[0]["ts"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        last_change().await,
+        json!({ "at": lines[0]["ts"], "enabled": true, "source": "dashboard" })
+    );
+
+    assert_eq!(post_dispatch(port, TURN_ON, true, None).await.0, 200);
+    assert_eq!(ledger(&home).len(), 1, "no change, no line");
+
+    assert_eq!(
+        post_dispatch(port, TURN_OFF, true, None).await.0,
+        200,
+        "turning off needs no confirmation"
+    );
+    assert_eq!(policy_enabled(&home), false);
+    let lines = ledger(&home);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["decision"], "disabled");
+
+    // Other ledger lines and a torn last line don't hide the last change.
+    let mut text = std::fs::read_to_string(home.join("ledger.jsonl")).unwrap();
+    text.push_str(
+        "{\"tool\":\"dispatch\",\"decision\":\"skip: dispatch:switch\"}\n{\"tool\":\"dispatch:sw",
+    );
+    std::fs::write(home.join("ledger.jsonl"), text).unwrap();
+    assert_eq!(
+        last_change().await,
+        json!({ "at": lines[1]["ts"], "enabled": false, "source": "dashboard" })
+    );
+}
+
+#[test]
+fn the_tray_menu_goes_through_the_same_confirmation_and_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    write_policy(home, false);
+    let switch = |on, confirmed| switch_dispatch(home, on, confirmed, SwitchSource::Tray);
+
+    assert_eq!(switch(true, false), Err(SwitchError::Unconfirmed));
+    assert_eq!(policy_enabled(home), false);
+    assert!(ledger(home).is_empty());
+
+    assert_eq!(switch(true, true), Ok(None));
+    assert_eq!(policy_enabled(home), true);
+    assert_eq!(switch(false, false), Ok(None));
+    assert_eq!(policy_enabled(home), false);
+    let lines = ledger(home);
+    assert_eq!(lines.len(), 2);
+    for (line, decision) in lines.iter().zip(["enabled", "disabled"]) {
+        assert_eq!(line["source"], "tray");
+        assert_eq!(line["decision"], decision);
+    }
+}
+
+#[tokio::test]
+async fn an_unwritable_ledger_blocks_turning_on_but_never_turning_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home(dir.path());
+    // A folder in the file's place can't be opened for appending.
+    std::fs::create_dir(home.join("ledger.jsonl")).unwrap();
+    let (port, _server) = start(home.clone(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+
+    write_policy(&home, false);
+    let (status, body) = post_dispatch(port, TURN_ON, true, None).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("ledger.jsonl"), "{body}");
+    assert_eq!(policy_enabled(&home), false);
+
+    write_policy(&home, true);
+    let (status, body) = post_dispatch(port, TURN_OFF, true, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(policy_enabled(&home), false);
+    let reply: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        reply["warning"].as_str().unwrap().contains("ledger.jsonl"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn kill_switch_needs_its_header_and_changes_only_dispatch_enabled() {
     let dir = tempfile::tempdir().unwrap();
@@ -178,9 +304,7 @@ async fn kill_switch_needs_its_header_and_changes_only_dispatch_enabled() {
         .unwrap();
 
     assert_eq!(
-        post_dispatch(port, r#"{"enabled":true}"#, true, None)
-            .await
-            .0,
+        post_dispatch(port, TURN_ON, true, None).await.0,
         409,
         "no policy.json to change"
     );
@@ -194,21 +318,14 @@ async fn kill_switch_needs_its_header_and_changes_only_dispatch_enabled() {
     std::fs::write(home.join("policy.json"), &original).unwrap();
 
     assert_eq!(
-        post_dispatch(port, r#"{"enabled":true}"#, false, None)
-            .await
-            .0,
+        post_dispatch(port, TURN_ON, false, None).await.0,
         403,
         "the custom header is required"
     );
     assert_eq!(
-        post_dispatch(
-            port,
-            r#"{"enabled":true}"#,
-            true,
-            Some("http://evil.example")
-        )
-        .await
-        .0,
+        post_dispatch(port, TURN_ON, true, Some("http://evil.example"))
+            .await
+            .0,
         403,
         "a foreign Origin is refused"
     );
@@ -216,15 +333,31 @@ async fn kill_switch_needs_its_header_and_changes_only_dispatch_enabled() {
         post_dispatch(port, r#"{"on":true}"#, true, None).await.0,
         400
     );
+    for unconfirmed in [
+        r#"{"enabled":true}"#,
+        r#"{"enabled":true,"confirm":false}"#,
+        r#"{"enabled":true,"confirm":"yes"}"#,
+    ] {
+        let (status, body) = post_dispatch(port, unconfirmed, true, None).await;
+        assert_eq!(
+            status, 428,
+            "turning on needs a confirmation: {unconfirmed}"
+        );
+        assert!(body.contains("confirm"), "{body}");
+    }
     assert_eq!(
         std::fs::read_to_string(home.join("policy.json")).unwrap(),
         original,
         "refused requests change nothing"
     );
+    assert!(
+        !home.join("ledger.jsonl").exists(),
+        "refused requests log nothing"
+    );
 
     let (status, body) = post_dispatch(
         port,
-        r#"{"enabled":true}"#,
+        TURN_ON,
         true,
         Some(&format!("http://127.0.0.1:{port}")),
     )
