@@ -6,6 +6,7 @@ All notable changes to this project are recorded here.
 
 ### Added
 
+- Peer status: on every host scan the mailer asks each pinned peer in `allowed_peers` for its status, and answers the same request from them. Only metadata travels (names, counts, times, project tags), never message text or paths. The last answer of each peer is kept in `mail.db`; the tray doesn't show it yet. `mail.db` moves to schema v5, which older builds refuse, so upgrade all three binaries together ([upgrade steps](docs/operations.md#rust-cutover-per-pc)).
 - `policy.json` `dispatch.claude_env_file` (optional, absolute path). If the file has an `ANTHROPIC_API_KEY` line, the tray's headless `claude` runs (the dispatch runner and the relay) get that key in their environment only, so automated runs bill the API key while interactive sessions stay on the logged-in account. The file is read on every run. With no file or no key, runs keep using the inherited environment, as before.
 
 ### Fixed

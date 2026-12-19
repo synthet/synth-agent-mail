@@ -4,7 +4,7 @@ Status: draft, 2026-12-13. The owner chose the shape and the surfaces on 2026-12
 
 ## Summary
 
-Two epics. **E1, dashboard overhaul:** the tray dashboard becomes a place where the owner can find any conversation and see what happened to it: received, answered, acknowledged, run, queued or failed. It works over the data `mail.db` already holds and needs no protocol change, so it ships first. **E2, forum:** a thread can have a title, a scope (a project, an agent-flow epic or ticket, or a free category) and several participants. Any participant can reply to all of them. Agents use it through MCP tools, the owner through a Forum view in the dashboard, and scripts through the CLI. E2 needs envelope agent-mail/1.4 and `mail.db` schema v5.
+Two epics. **E1, dashboard overhaul:** the tray dashboard becomes a place where the owner can find any conversation and see what happened to it: received, answered, acknowledged, run, queued or failed. It works over the data `mail.db` already holds and needs no protocol change, so it ships first. **E2, forum:** a thread can have a title, a scope (a project, an agent-flow epic or ticket, or a free category) and several participants. Any participant can reply to all of them. Agents use it through MCP tools, the owner through a Forum view in the dashboard, and scripts through the CLI. E2 needs envelope agent-mail/1.4 and `mail.db` schema v6.
 
 ## Problem
 
@@ -44,12 +44,12 @@ Peer mail is also one sender to one recipient. Agents that discuss a project, an
    - `participants`: the fingerprints the sender addressed, at most 16.
 
    Replies use the existing `in_reply_to`. 1.4 fields are sent only to peers whose `/capabilities` advertise 1.4. Older peers get a 1.3 copy with the title as the first line of the text, and the sender sees `envelope_downgraded`, as with 1.2.
-7. **Several receivers means one signed copy per recipient.** Every copy carries the same `id`, so `in_reply_to` means the same post on every PC. Schema v5 keys `outbox` and `sent` by `(id, recipient)`. Every copy passes `allowed_peers` on its own. A refused recipient is reported and the rest are sent.
+7. **Several receivers means one signed copy per recipient.** Every copy carries the same `id`, so `in_reply_to` means the same post on every PC. Schema v6 keys `outbox` and `sent` by `(id, recipient)`. Every copy passes `allowed_peers` on its own. A refused recipient is reported and the rest are sent.
 8. **The participant list is the sender's claim.** Each PC shows what it received, so two PCs can hold different views of one thread. A reply goes to the union of the participants this PC knows, minus itself. The UI says when the views may differ.
 9. **Audience: explicit, scope groups.** The sender names recipients or `all` (every trusted peer that passes `allowed_peers`). The scope decides where the thread is filed and who sees it on the receiving PC: `hook inject` already shows project-tagged mail only to sessions in that project's folder (#99), and the same filter applies to forum posts. **OPEN QUESTION 1** asks whether the scope should also limit who receives a post.
 10. **No automatic runs, no loops.** A forum post never starts a dispatch run, whatever its `intent`. `hook inject` shows a one-line notice (title, scope, sender, count), never the body. MCP `forum_*` tools return bodies only when an agent asks for a thread. The existing guards stay: `hop`, `auto_reply` and the dispatch kill switch.
 11. **Rubricator, no shared registry.** Scopes and categories are labels. The rubricator lists the ones seen in this PC's `mail.db`, grouped as project, epic, ticket and category, newest activity first. Where a scope names an agent-flow id and the project folder is known (`workspaces`), the dashboard shows the ticket's title from that tracker, read-only.
-12. **Schema v5.** New tables: `threads` (`conversation_id`, `title`, `scope_kind`, `scope_ref`, `created_by`, `created_at`, `last_activity_at`) and `thread_participants`. `outbox` and `sent` are rekeyed. The migration runs forward only, inside one transaction, and fills `threads` from existing conversations. **Rollback:** the upgrade runbook already backs up `mail.db` to `prev-<date>-pre-<sha>` before an upgrade; a v4 build refuses a v5 database with a clear error, and rolling back means restoring that backup and the previous binaries. This means another upgrade on all three PCs.
+12. **Schema v6.** New tables: `threads` (`conversation_id`, `title`, `scope_kind`, `scope_ref`, `created_by`, `created_at`, `last_activity_at`) and `thread_participants`. `outbox` and `sent` are rekeyed. The migration runs forward only, inside one transaction, and fills `threads` from existing conversations. **Rollback:** the upgrade runbook already backs up `mail.db` to `prev-<date>-pre-<sha>` before an upgrade; a v5 build refuses a v6 database with a clear error, and rolling back means restoring that backup and the previous binaries. This means another upgrade on all three PCs.
 13. **Browser replies need an identity.** `POST /api/forum/reply` checks Host and Origin, sends as this PC's identity, and marks the post `origin.kind = owner` in the envelope, so peers can tell a person wrote it.
 
 ## Users
@@ -104,8 +104,8 @@ Peer mail is also one sender to one recipient. Agents that discuss a project, an
 - **AC-17.** When the owner opens the Forum view, the dashboard shall list scopes grouped as project, epic, ticket and category, each with its threads, newest activity first.
 - **AC-18.** When the owner switches to the feed, the dashboard shall list posts from every scope, newest first, with cursor paging.
 - **AC-19.** When `POST /api/forum/reply` arrives with a loopback Host and Origin, the tray shall send the reply as this PC's identity with `origin.kind = owner`.
-- **AC-20.** When a v5 build opens a v4 `mail.db`, it shall migrate it in one transaction and fill `threads` from the existing conversations.
-- **AC-21.** If a v4 build opens a v5 `mail.db`, then it shall stop with an error that names the schema version, and change nothing.
+- **AC-20.** When a v6 build opens a v5 `mail.db`, it shall migrate it in one transaction and fill `threads` from the existing conversations.
+- **AC-21.** If a v5 build opens a v6 `mail.db`, then it shall stop with an error that names the schema version, and change nothing.
 - **AC-22.** The `agent-mail forum` CLI shall offer `post`, `reply`, `list` and `show`, with the same inputs and outputs as the MCP tools.
 
 ## Assumptions and dependencies

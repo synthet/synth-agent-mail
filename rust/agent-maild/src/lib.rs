@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod outbox;
 pub mod probe;
 pub mod status;
+pub mod status_client;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -74,7 +75,7 @@ pub struct Config {
     pub discovery: Option<Discovery>,
     /// Probe online Tailscale peers during each scan.
     pub tailscale: bool,
-    /// How often to scan for hosts; `None` never scans.
+    /// How often to scan for hosts and ask peers for their status; `None` does neither.
     pub scan_interval: Option<Duration>,
     /// Port to probe for `hosts.json` entries without one, and for Tailscale peers.
     pub peer_port: u16,
@@ -147,7 +148,11 @@ pub async fn start(config: Config) -> Result<Mailer, BoxError> {
     }
     tasks.push(tokio::spawn(http::serve(listener, receiver)));
     if let Some(discovery) = config.discovery {
-        tasks.push(discovery::respond(Arc::new(identity), port, discovery)?);
+        tasks.push(discovery::respond(
+            Arc::new(identity.clone()),
+            port,
+            discovery,
+        )?);
     }
     if let Some(interval) = config.scan_interval {
         let config = config.clone();
@@ -159,6 +164,10 @@ pub async fn start(config: Config) -> Result<Mailer, BoxError> {
                 ticks.tick().await;
                 if let Err(error) = scan_once(&config, &own).await {
                     crate::log!("agent-maild: host scan failed: {error}");
+                }
+                // After the scan, so a peer is asked at the address just seen.
+                if let Err(error) = status_client::poll_once(&config.home, &identity).await {
+                    crate::log!("agent-maild: status poll failed: {error}");
                 }
             }
         }));
