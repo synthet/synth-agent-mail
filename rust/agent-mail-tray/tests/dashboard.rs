@@ -6,7 +6,8 @@ use std::path::Path;
 
 use agent_mail_tray::dashboard::{start, switch_dispatch, SwitchError, SwitchSource};
 use mail_core::envelope::{Envelope, Message, Origin};
-use mail_core::store::{now_ms, Store};
+use mail_core::status::{Dispatch, InboxEntry, Mailer, Outbox, Queue, RunEntry, StatusSnapshot};
+use mail_core::store::{now_ms, PeerAnswer, Store};
 use mail_core::Identity;
 use serde_json::{json, Value};
 
@@ -126,6 +127,7 @@ async fn serves_the_ts_shape_from_mail_db_on_loopback_only() {
         "hosts",
         "mailer",
         "dispatch",
+        "peers",
     ] {
         assert!(view.get(key).is_some(), "missing {key}");
     }
@@ -167,6 +169,147 @@ async fn serves_the_ts_shape_from_mail_db_on_loopback_only() {
         );
     }
     assert_eq!(get(port, "/health", Some("anything")).await.0, 200);
+}
+
+/// What a peer answered, with `name` as its own name and as the sender of its one message.
+fn answer(name: &str) -> PeerAnswer {
+    PeerAnswer::Snapshot(Box::new(StatusSnapshot {
+        name: name.into(),
+        version: "0.1.0".into(),
+        generated_at: 1,
+        mailer: Mailer {
+            started_at: 1,
+            outbox: Outbox {
+                pending: 2,
+                failed: 1,
+            },
+        },
+        queue: Queue {
+            unread: 4,
+            sent: 31,
+        },
+        dispatch: Dispatch { enabled: true },
+        hosts: vec![],
+        inbox: vec![InboxEntry {
+            sender_name: name.into(),
+            created_at: 1,
+            project: Some("demo".into()),
+            bytes: 120,
+            acked: false,
+        }],
+        runs: vec![RunEntry {
+            state: "done".into(),
+            outcome: None,
+            runner: "claude".into(),
+            project_tag: Some("demo".into()),
+            started_at: 1,
+            finished_at: Some(2),
+        }],
+    }))
+}
+
+#[tokio::test]
+async fn the_peers_tab_data_says_how_far_each_stored_answer_can_be_trusted() {
+    const MARKUP: &str = "<script>alert(1)</script>";
+    let dir = tempfile::tempdir().unwrap();
+    let home = home(dir.path());
+    let now = now_ms();
+    let old = now - 60 * 60_000;
+    {
+        let store = Store::open(&home).unwrap();
+        let pin = |name: &str, answers: &[(PeerAnswer, u64)]| {
+            let peer = Identity::generate(name).unwrap().public();
+            store.trust(&peer, None, None).unwrap();
+            let fp = mail_core::identity::fingerprint(&peer).unwrap();
+            for (answer, at) in answers {
+                store.record_peer_status(&fp, answer, *at).unwrap();
+            }
+        };
+        pin(MARKUP, &[(answer(MARKUP), now)]);
+        pin("silent", &[(answer("silent"), old)]);
+        pin(
+            "off",
+            &[
+                (answer("off"), old),
+                (PeerAnswer::Unreachable("no answer in time".into()), now),
+            ],
+        );
+        pin("older-build", &[(PeerAnswer::NotSupported, now)]);
+        pin("broken", &[(PeerAnswer::Error(MARKUP.into()), now)]);
+        pin("removed", &[(answer("removed"), now)]);
+    }
+    let (port, _server) = start(home.clone(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let peers = || async {
+        let (status, body, headers) = get(port, "/api/dashboard", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        serde_json::from_str::<Value>(&body).unwrap()["peers"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    for peer in peers().await {
+        assert_eq!(
+            peer["state"], "not_asked",
+            "nobody is asked without a policy"
+        );
+    }
+
+    let policy = json!({
+        "allowed_peers": ["pc2", MARKUP, "silent", "off", "older-build", "broken"],
+        "max_bytes": 4096, "forbid_action_requests": true,
+    });
+    std::fs::write(home.join("policy.json"), policy.to_string()).unwrap();
+    let peers = peers().await;
+    assert_eq!(peers.len(), 7, "every pinned peer has a row");
+    let peer = |name: &str| {
+        peers
+            .iter()
+            .find(|peer| peer["name"] == name)
+            .unwrap_or_else(|| panic!("no row for {name}"))
+    };
+    for (name, state) in [
+        (MARKUP, "ok"),
+        ("silent", "stale"),
+        ("off", "unreachable"),
+        ("older-build", "not_supported"),
+        ("broken", "error"),
+        ("removed", "not_asked"),
+        ("pc2", "not_checked"),
+    ] {
+        assert_eq!(peer(name)["state"], state, "{name}");
+    }
+
+    let ok = peer(MARKUP);
+    assert_eq!(ok["fetched_at"], mail_core::js::iso(now));
+    assert_eq!(ok["snapshot"]["queue"], json!({ "unread": 4, "sent": 31 }));
+    assert_eq!(
+        ok["snapshot"]["mailer"]["outbox"],
+        json!({ "pending": 2, "failed": 1 })
+    );
+    assert_eq!(ok["snapshot"]["dispatch"]["enabled"], true);
+    assert_eq!(ok["snapshot"]["inbox"][0]["sender_name"], MARKUP);
+    assert_eq!(ok["snapshot"]["runs"][0]["runner"], "claude");
+    assert_eq!(peer("broken")["last_error"], MARKUP);
+    assert_eq!(peer("pc2")["checked_at"], Value::Null);
+
+    let off = peer("off");
+    assert_eq!(off["last_error"], "no answer in time");
+    assert_eq!(off["checked_at"], mail_core::js::iso(now));
+    assert_eq!(
+        off["fetched_at"],
+        mail_core::js::iso(old),
+        "the last good snapshot stays, with its own time"
+    );
+    assert_eq!(off["snapshot"]["name"], "off");
+
+    let (_, page, _) = get(port, "/dashboard", None).await;
+    assert!(page.contains("data-filter=\"peers\"") && !page.contains(MARKUP));
+    let (status, body, _) = get(port, "/api/dashboard", Some("evil.example")).await;
+    assert_eq!((status, body.as_str()), (403, "Forbidden host"));
 }
 
 const TURN_ON: &str = r#"{"enabled":true,"confirm":true}"#;
