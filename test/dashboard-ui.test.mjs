@@ -172,7 +172,7 @@ test("the Peers tab shows peer text as text, marks old data, and keeps its lists
   assert.ok(texts.includes("Unread 4 · Sent 31 · Pending 2 · Failed 1 · Dispatch off · v0.1.0"));
   assert.equal(texts.filter((text) => text.includes(" · data as of ")).length, 1);
   assert.equal(texts.filter((text) => text.includes(" · old data, as of ")).length, 1, "an unreachable peer's data is marked as old");
-  assert.ok(texts.some((text) => /older build, or it hasn't pinned or allowed this PC/.test(text)));
+  assert.ok(texts.some((text) => /older build, it hasn't pinned or allowed this PC, or the two clocks differ/.test(text)));
   assert.ok(texts.includes("unknown time"), "a time out of range doesn't break the page");
 
   const [inbox] = ui.details("peers");

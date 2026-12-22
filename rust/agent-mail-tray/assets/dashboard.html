@@ -647,10 +647,10 @@
     ok: ['success', 'ok', ''],
     stale: ['warning', 'stale', 'Not asked in the last 5 minutes. Is the mailer running?'],
     unreachable: ['danger', 'unreachable', 'No address answered.'],
-    not_supported: ['muted', 'not supported', "It runs an older build, or it hasn't pinned or allowed this PC."],
+    not_supported: ['muted', 'not supported', "It runs an older build, it hasn't pinned or allowed this PC, or the two clocks differ by more than 5 minutes."],
     error: ['danger', 'error', "Its answer couldn't be used."],
     not_asked: ['muted', 'not asked', "policy.json is missing or invalid, or its allowed_peers doesn't list this peer."],
-    not_checked: ['muted', 'not checked yet', 'The mailer asks at its next host scan.']
+    not_checked: ['muted', 'not checked yet', 'No answer is stored yet. A running mailer asks on each host scan.']
   };
   function when(time) {
     var date = new Date(time);

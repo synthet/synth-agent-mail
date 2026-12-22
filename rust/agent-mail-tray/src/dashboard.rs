@@ -736,7 +736,8 @@ fn shown_state(allowed: bool, status: Option<&PeerStatus>, now: u64) -> &'static
     let Some(status) = status else {
         return "not_checked";
     };
-    if now.saturating_sub(status.checked_at) > PEER_STALE_MS {
+    // A time far in the future means that this PC's clock was set back, so its age is unknown too.
+    if now.abs_diff(status.checked_at) > PEER_STALE_MS {
         return "stale";
     }
     match status.state {
@@ -785,10 +786,15 @@ mod tests {
             "error",
             "ok without a readable snapshot isn't shown as ok"
         );
+        let ahead = PeerStatus {
+            checked_at: limit,
+            ..unreachable
+        };
+        assert_eq!(shown_state(true, Some(&ahead), 1_000), "unreachable");
         assert_eq!(
-            shown_state(true, Some(&unreachable), 0),
-            "unreachable",
-            "a clock that was set back doesn't overflow"
+            shown_state(true, Some(&ahead), 999),
+            "stale",
+            "a clock that was set back doesn't make an old answer current"
         );
     }
 

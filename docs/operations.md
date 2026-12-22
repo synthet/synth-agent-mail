@@ -102,12 +102,12 @@ its dispatch is on, and its recent messages and runs. It is metadata only, never
 | ok | The last answer is recent. |
 | stale | The peer was last asked more than 5 minutes ago, so its state is unknown. The mailer may be stopped, or its `--scan-interval` is longer than that or 0. |
 | unreachable | No address answered. |
-| not supported | The peer runs an older build, or it hasn't pinned or allowed this PC. Its answer doesn't say which. |
+| not supported | The peer runs an older build, it hasn't pinned or allowed this PC, or the clocks of the two PCs differ by more than 5 minutes. Its answer doesn't say which. |
 | error | Something answered, but this build can't use the answer. The card shows the reason if there is one. |
 | not asked | `policy.json` is missing or invalid, or `allowed_peers` doesn't list the peer. |
-| not checked yet | The peer is allowed, but no answer is stored yet. |
+| not checked yet | The peer is allowed, but no answer is stored yet. It stays this way while the mailer is stopped or its `--scan-interval` is 0. |
 
-In every state except ok, a card can still show the last good answer. It is marked as old data, with the time it was fetched.
+A card keeps the last good answer when the state is no longer ok. It is marked as old data, with the time it was fetched.
 
 ## Open a session for a message (Rust tray)
 
