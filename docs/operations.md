@@ -174,10 +174,13 @@ Before you start: T-7 and T-10 must be merged. Build the three Rust binaries fro
 The new `mail.db` schema (v5) is one-way. An older `agent-mail`, `agent-maild` or `agent-mail-tray` refuses a v5 file ("schema version 5 is newer than this build"). That includes the MCP server that every open session runs. So upgrade all three binaries together:
 
 1. Close every Claude Code and Codex session on the PC. Each one holds an `agent-mail.exe mcp` process.
-2. Disable, then stop, both `\AgentMail\` tasks: `Disable-ScheduledTask -TaskPath \AgentMail\ -TaskName <name>`, then `Stop-ScheduledTask` with the same arguments. The mailer task has a keep-alive trigger that starts it again within a minute, so stopping it alone isn't enough.
-3. Copy `mail.db`, `mail.db-wal` and `mail.db-shm` from the home into a backup folder.
-4. Replace the three `.exe` files in `%LOCALAPPDATA%\Programs\agent-mail-rs`.
-5. Re-register the mailer task so it has the keep-alive trigger: `& $cli --home $h service install --port 47842`. A task registered before af-4ha87 has only the logon trigger. Then enable and start both tasks again (`Enable-ScheduledTask`, `Start-ScheduledTask`).
+2. From a normal PowerShell window in this repository, run `scripts\upgrade-rust.ps1 -WhatIf` and read the plan, then run it without `-WhatIf`. It takes the binaries from `rust\target\release`; pass `-Source <folder>` for binaries built elsewhere. The script:
+   - stops with an error, before it changes anything, while a session still runs `agent-mail.exe`;
+   - disables and stops the `\AgentMail\` tasks, and ends a mailer or tray from the install folder that outlives its task;
+   - copies the three programs, `policy.json` and every `mail.db*` file that exists to `%LOCALAPPDATA%\agent-mail-backup-<time>`;
+   - replaces the three programs, and puts the old ones back if a copy fails;
+   - enables and starts the tasks again, also after an error.
+3. If the mailer task was registered before af-4ha87, it has only the logon trigger. Register it again for the keep-alive trigger: `& $cli --home $h service install --port 47842`.
 
 `mail.db` moves to v5 the first time a new binary opens it. To roll back, put the old binaries and the backed-up `mail.db*` back in place.
 
