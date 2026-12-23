@@ -16,6 +16,11 @@ class FakeElement {
   getAttribute() { return null; }
   closest() { return null; }
   focus() {}
+  // This page never parses text as markup. A real browser would, so here it fails the test.
+  set innerHTML(_) { throw new Error("innerHTML is not allowed"); }
+  set outerHTML(_) { throw new Error("outerHTML is not allowed"); }
+  insertAdjacentHTML() { throw new Error("insertAdjacentHTML is not allowed"); }
+  all() { return this.children.flatMap((c) => [c, ...c.all()]); }
   findAll(tag) { return this.children.flatMap((c) => [...(c.tagName === tag ? [c] : []), ...c.findAll(tag)]); }
 }
 
@@ -40,7 +45,8 @@ function runDashboard(html = dashboardHtml) {
   return {
     start(data) { payload = data; vm.runInNewContext(script, context); },
     async refresh(data) { payload = data; tick(); await new Promise((resolve) => setTimeout(resolve, 0)); },
-    details: () => ids.get("received").findAll("details"),
+    details: (id = "received") => ids.get(id).findAll("details"),
+    all: (id) => ids.get(id).all(),
     text: (id) => ids.get(id)?.textContent,
     hidden: (id) => ids.get(id)?.hidden,
     async click(id) { ids.get(id).dispatch("click"); await new Promise((resolve) => setTimeout(resolve, 0)); },
@@ -134,4 +140,43 @@ test("the Rust tray page asks before it turns dispatch on, and turns it off with
   await ui.click("dispatch");
   await ui.refresh(data(true));
   assert.equal(ui.hidden("dispatch-confirm"), true, "the question closes once dispatch is already on");
+});
+
+test("the Peers tab shows peer text as text, marks old data, and keeps its lists open", async () => {
+  const rustHtml = readFileSync(new URL("../rust/agent-mail-tray/assets/dashboard.html", import.meta.url), "utf8");
+  const ui = runDashboard(rustHtml);
+  const markup = "<script>alert(1)</script>";
+  const at = "2026-12-22T14:00:00.000Z";
+  const answer = {
+    name: markup, version: "0.1.0", generated_at: 1, mailer: { started_at: 1, outbox: { pending: 2, failed: 1 } },
+    queue: { unread: 4, sent: 31 }, dispatch: { enabled: false }, hosts: [],
+    inbox: [{ sender_name: markup, created_at: 1, project: "demo", bytes: 120, acked: false }],
+    runs: [{ state: "done", outcome: null, runner: "claude", project_tag: "demo", started_at: 8.64e15 + 1, finished_at: null }],
+  };
+  const peer = (state, more = {}) => ({ name: state, fingerprint: state, state, checked_at: at, fetched_at: null, last_error: null, snapshot: null, ...more });
+  const data = { ...snapshot([]), peers: [
+    peer("ok", { name: markup, fetched_at: at, snapshot: answer }),
+    peer("unreachable", { fetched_at: at, snapshot: answer, last_error: markup }),
+    peer("stale"), peer("not_supported"), peer("error"), peer("not_asked"), peer("not_checked", { checked_at: null }),
+  ] };
+  ui.start(data);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(ui.text("count-peers"), "7");
+  const nodes = ui.all("peers");
+  const texts = nodes.map((node) => node.textContent);
+  assert.equal(nodes.filter((node) => node.tagName === "script").length, 0);
+  assert.equal(texts.filter((text) => text === markup).length, 3, "the peer's name and the sender in both inboxes, unchanged");
+  assert.ok(texts.includes(`Last error: ${markup}`));
+  for (const state of ["ok", "unreachable", "stale", "not supported", "error", "not asked", "not checked yet"]) assert.ok(texts.includes(state), state);
+  assert.ok(texts.includes("Unread 4 · Sent 31 · Pending 2 · Failed 1 · Dispatch off · v0.1.0"));
+  assert.equal(texts.filter((text) => text.includes(" · data as of ")).length, 1);
+  assert.equal(texts.filter((text) => text.includes(" · old data, as of ")).length, 1, "an unreachable peer's data is marked as old");
+  assert.ok(texts.some((text) => /older build, it hasn't pinned or allowed this PC, or the two clocks differ/.test(text)));
+  assert.ok(texts.includes("unknown time"), "a time out of range doesn't break the page");
+
+  const [inbox] = ui.details("peers");
+  inbox.open = true; inbox.dispatch("toggle");
+  await ui.refresh(data);
+  assert.deepEqual(ui.details("peers").map((d) => d.open), [true, false, false, false], "a refresh keeps the opened list open");
 });

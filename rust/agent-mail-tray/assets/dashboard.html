@@ -238,6 +238,7 @@
     font-size: 12px;
     color: var(--color-text-muted);
   }
+  .run-id:empty { display: none; }
   .run-path {
     min-width: 0;
     overflow: hidden;
@@ -255,6 +256,9 @@
   }
   .run-desc summary { cursor: pointer; }
   .run-foot { font-size: 12px; color: var(--color-text-muted); }
+  .peer-table { width: 100%; margin-top: 8px; border-collapse: collapse; }
+  .peer-table th, .peer-table td { padding: 2px 12px 2px 0; text-align: left; vertical-align: top; }
+  .peer-table th { font-weight: 600; color: var(--color-text-muted); }
   .alert {
     background: var(--color-danger-bg);
     border: 1px solid var(--color-danger-border);
@@ -393,12 +397,14 @@
         <button type="button" class="tab is-active" data-filter="received">Received <span id="count-received" class="tab-count">0</span></button>
         <button type="button" class="tab" data-filter="waiting">Waiting <span id="count-waiting" class="tab-count">0</span></button>
         <button type="button" class="tab" data-filter="runs">Runs <span id="count-runs" class="tab-count">0</span></button>
+        <button type="button" class="tab" data-filter="peers">Peers <span id="count-peers" class="tab-count">0</span></button>
         <button type="button" class="tab" data-filter="log">Log</button>
       </div>
       <div id="err" class="alert" hidden></div>
       <div id="received"></div>
       <div id="waiting" hidden></div>
       <div id="runs" hidden></div>
+      <div id="peers" hidden></div>
       <div id="logpanel" hidden><pre id="log"></pre></div>
     </div>
   </main>
@@ -484,6 +490,7 @@
     $('received').hidden = filter !== 'received';
     $('waiting').hidden = filter !== 'waiting';
     if ($('runs')) $('runs').hidden = filter !== 'runs';
+    $('peers').hidden = filter !== 'peers';
     $('logpanel').hidden = filter !== 'log';
     document.querySelectorAll('[data-filter]').forEach(function (tab) {
       tab.classList.toggle('is-active', tab.getAttribute('data-filter') === filter);
@@ -576,6 +583,7 @@
     $('log').textContent = d.log || '(empty)';
     renderHosts(d.hosts);
     renderRuns(d.runs);
+    renderPeers(d.peers);
     renderDispatch(d.dispatch);
     applyFilter();
   }
@@ -631,6 +639,64 @@
       card(node, 'run|' + r.run_id, new Date(r.created_at).toLocaleTimeString(), r.runner + ' · ' + r.tier + (r.project ? ' · ' + r.project : ''),
         kind, r.state + (r.outcome ? ': ' + r.outcome : ''), r.workspace,
         'run ' + r.run_id + ' · message ' + r.message_id + cost + (r.reply_id ? ' · reply ' + r.reply_id : ''));
+    });
+  }
+  // Peer status (read-only), as the mailer last stored it. Names, projects and errors can come from
+  // another PC, so they go in through el(), as text.
+  var PEER_STATES = {
+    ok: ['success', 'ok', ''],
+    stale: ['warning', 'stale', 'Not asked in the last 5 minutes. Is the mailer running?'],
+    unreachable: ['danger', 'unreachable', 'No address answered.'],
+    not_supported: ['muted', 'not supported', "It runs an older build, it hasn't pinned or allowed this PC, or the two clocks differ by more than 5 minutes."],
+    error: ['danger', 'error', "Its answer couldn't be used."],
+    not_asked: ['muted', 'not asked', "policy.json is missing or invalid, or its allowed_peers doesn't list this peer."],
+    not_checked: ['muted', 'not checked yet', 'No answer is stored yet. A running mailer asks on each host scan.']
+  };
+  function when(time) {
+    var date = new Date(time);
+    return isNaN(date.getTime()) ? 'unknown time' : date.toLocaleString();
+  }
+  function peerTable(box, key, label, heads, rows) {
+    if (!rows.length) { box.appendChild(el('div', label + ': none', 'run-foot')); return; }
+    var details = el('details', null, 'run-desc');
+    if (openCards[key]) details.open = true;
+    details.addEventListener('toggle', function () { if (details.open) openCards[key] = true; else delete openCards[key]; });
+    details.appendChild(el('summary', label + ' (' + rows.length + ')'));
+    var table = el('table', null, 'peer-table');
+    var head = el('tr');
+    heads.forEach(function (text) { head.appendChild(el('th', text)); });
+    table.appendChild(head);
+    rows.forEach(function (cells) {
+      var row = el('tr');
+      cells.forEach(function (text) { row.appendChild(el('td', text)); });
+      table.appendChild(row);
+    });
+    details.appendChild(table);
+    box.appendChild(details);
+  }
+  function renderPeers(peers) {
+    var node = $('peers');
+    $('count-peers').textContent = String((peers || []).length);
+    if (!peers || !peers.length) { emptyState(node, 'No pinned peers.'); return; }
+    clear(node);
+    peers.forEach(function (p) {
+      var shown = PEER_STATES[p.state] || PEER_STATES.error;
+      var s = p.snapshot;
+      var box = card(node, 'peer|' + p.fingerprint, '', p.name, shown[0], shown[1]);
+      if (shown[2]) box.appendChild(el('div', shown[2], 'run-foot'));
+      if (p.last_error) box.appendChild(el('div', 'Last error: ' + p.last_error, 'run-foot'));
+      var times = [];
+      if (p.checked_at) times.push('Last asked ' + when(p.checked_at));
+      if (p.fetched_at) times.push((p.state === 'ok' ? 'data as of ' : 'old data, as of ') + when(p.fetched_at));
+      if (times.length) box.appendChild(el('div', times.join(' · '), 'run-foot'));
+      if (!s) return;
+      box.appendChild(el('div', 'Unread ' + s.queue.unread + ' · Sent ' + s.queue.sent + ' · Pending ' + s.mailer.outbox.pending + ' · Failed ' + s.mailer.outbox.failed + ' · Dispatch ' + (s.dispatch.enabled ? 'on' : 'off') + ' · v' + s.version));
+      peerTable(box, 'peer-inbox|' + p.fingerprint, 'Recent inbox', ['Time', 'From', 'Project', 'Size', 'State'], s.inbox.map(function (m) {
+        return [when(m.created_at), m.sender_name, m.project || '-', m.bytes + ' bytes', m.acked ? 'acked' : 'new'];
+      }));
+      peerTable(box, 'peer-runs|' + p.fingerprint, 'Recent runs', ['Started', 'Finished', 'Runner', 'Project', 'State'], s.runs.map(function (r) {
+        return [when(r.started_at), r.finished_at ? when(r.finished_at) : '-', r.runner, r.project_tag || '-', r.state + (r.outcome ? ': ' + r.outcome : '')];
+      }));
     });
   }
   var dispatchEnabled = null;

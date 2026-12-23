@@ -1,7 +1,7 @@
 //! The tray's loopback dashboard (`src/peer/dashboard-server.ts`, served from `mail.db`).
 //!
 //! - `GET /dashboard`: the page (`assets/dashboard.html`), with the TS page's CSP.
-//! - `GET /api/dashboard`: the TS JSON shape, plus `hosts`, `mailer` and `dispatch`.
+//! - `GET /api/dashboard`: the TS JSON shape, plus `hosts`, `mailer`, `dispatch` and `peers`.
 //! - `POST /api/dispatch` `{"enabled": false}` or `{"enabled": true, "confirm": true}`: the kill
 //!   switch. It changes `dispatch.enabled` in `policy.json` and nothing else, and records the change
 //!   in `ledger.jsonl`. Without `confirm`, turning on answers 428 and changes nothing.
@@ -32,7 +32,7 @@ use mail_core::dispatch::{
 use mail_core::envelope::Message;
 use mail_core::identity::Identity;
 use mail_core::policy::{peer_allowed, Policy};
-use mail_core::store::{now_ms, Store};
+use mail_core::store::{now_ms, Contact, PeerState, PeerStatus, Store};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -44,6 +44,9 @@ const FAVICON: &[u8] = include_bytes!("../../../assets/favicon.ico");
 const CSP: &str = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
 const RECENT: usize = 40;
 const HOSTS_WITHIN_MS: u64 = 10 * 60_000;
+/// A peer that was last asked longer ago than this is stale. The mailer asks on every host scan, by
+/// default each minute; the tray can't see that setting.
+const PEER_STALE_MS: u64 = 5 * 60_000;
 /// How long a click waits for an earlier one to finish.
 const OPEN_WAIT: Duration = Duration::from_secs(20);
 
@@ -542,7 +545,7 @@ fn failed_snapshot(message: &str) -> Value {
         "wake": { "mode": "off", "client": "tray" },
         "agents": { "agents": [] }, "agents_error": message,
         "remote": null, "remote_error": message, "local": null, "recent": [], "outbox": [], "log": message,
-        "hosts": [], "runs": [], "mailer": { "running": false }, "dispatch": { "enabled": null },
+        "hosts": [], "runs": [], "peers": [], "mailer": { "running": false }, "dispatch": { "enabled": null },
     })
 }
 
@@ -585,6 +588,13 @@ fn try_snapshot(home: &Path) -> Result<Value, String> {
     let runs = store
         .recent_runs(RECENT)
         .map_err(|error| error.to_string())?;
+    let statuses = store.peer_statuses().map_err(|error| error.to_string())?;
+    let policy = Policy::load(home).ok();
+    let peers = peer_rows(&contacts, &statuses, now_ms(), |fp| {
+        policy
+            .as_ref()
+            .is_some_and(|policy| peer_allowed(fp, policy, &store))
+    });
     let running = agent_mail_running(home);
     let (dispatch, policy_error) = dispatch_state(home);
 
@@ -683,10 +693,60 @@ fn try_snapshot(home: &Path) -> Result<Value, String> {
         "log": log.join("\n"),
         "hosts": hosts,
         "runs": runs,
+        "peers": peers,
         "mailer": { "running": running },
         "dispatch": { "enabled": dispatch, "policy_error": policy_error, "herdr_open": herdr_open(home),
             "last_change": last_switch(home) },
     }))
+}
+
+/// The Peers tab (`docs/specs/peer-status/spec.md`, PS-5): one row per pinned peer, under its pinned
+/// name. The snapshot is the peer's own words, so the page shows all of it as text.
+fn peer_rows(
+    contacts: &[Contact],
+    statuses: &[PeerStatus],
+    now: u64,
+    allowed: impl Fn(&str) -> bool,
+) -> Vec<Value> {
+    contacts
+        .iter()
+        .map(|contact| {
+            let status = statuses
+                .iter()
+                .find(|status| status.fingerprint == contact.fingerprint);
+            json!({
+                "name": contact.identity.name,
+                "fingerprint": contact.fingerprint,
+                "state": shown_state(allowed(&contact.fingerprint), status, now),
+                "checked_at": status.map(|status| iso(status.checked_at)),
+                "fetched_at": status.and_then(|status| status.fetched_at).map(iso),
+                "last_error": status.and_then(|status| status.last_error.as_deref()),
+                "snapshot": status.and_then(|status| status.snapshot.as_ref()),
+            })
+        })
+        .collect()
+}
+
+/// The stored state counts only while the mailer still asks: a peer taken out of `allowed_peers`, or
+/// a stopped mailer, leaves the last one in place. Only this PC's times are used.
+fn shown_state(allowed: bool, status: Option<&PeerStatus>, now: u64) -> &'static str {
+    if !allowed {
+        return "not_asked";
+    }
+    let Some(status) = status else {
+        return "not_checked";
+    };
+    // A time far in the future means that this PC's clock was set back, so its age is unknown too.
+    if now.abs_diff(status.checked_at) > PEER_STALE_MS {
+        return "stale";
+    }
+    match status.state {
+        PeerState::Ok if status.snapshot.is_some() => "ok",
+        // The stored snapshot came from a build with other fields, so there is nothing to show.
+        PeerState::Ok | PeerState::Error => "error",
+        PeerState::NotSupported => "not_supported",
+        PeerState::Unreachable => "unreachable",
+    }
 }
 
 fn agent_mail_running(home: &Path) -> bool {
@@ -703,6 +763,39 @@ mod tests {
         assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso(1_763_337_600_000), "2025-11-17T00:00:00.000Z");
         assert_eq!(iso(951_782_400_123), "2000-02-29T00:00:00.123Z");
+    }
+
+    #[test]
+    fn a_stored_peer_state_counts_only_while_the_peer_is_asked() {
+        let status = |state| PeerStatus {
+            fingerprint: "f".repeat(64),
+            state,
+            snapshot: None,
+            fetched_at: None,
+            checked_at: 1_000,
+            last_error: None,
+        };
+        let unreachable = status(PeerState::Unreachable);
+        let limit = 1_000 + PEER_STALE_MS;
+        assert_eq!(shown_state(true, Some(&unreachable), limit), "unreachable");
+        assert_eq!(shown_state(true, Some(&unreachable), limit + 1), "stale");
+        assert_eq!(shown_state(false, Some(&unreachable), limit), "not_asked");
+        assert_eq!(shown_state(true, None, limit), "not_checked");
+        assert_eq!(
+            shown_state(true, Some(&status(PeerState::Ok)), limit),
+            "error",
+            "ok without a readable snapshot isn't shown as ok"
+        );
+        let ahead = PeerStatus {
+            checked_at: limit,
+            ..unreachable
+        };
+        assert_eq!(shown_state(true, Some(&ahead), 1_000), "unreachable");
+        assert_eq!(
+            shown_state(true, Some(&ahead), 999),
+            "stale",
+            "a clock that was set back doesn't make an old answer current"
+        );
     }
 
     #[test]

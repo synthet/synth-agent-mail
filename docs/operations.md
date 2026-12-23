@@ -86,6 +86,29 @@ paid runs, so both ask first. Turning it off takes one click.
   says so.
 - If `ledger.jsonl` can't be written, dispatch doesn't turn on. It still turns off, with a warning.
 
+## Peer status (Rust tray)
+
+The dashboard's **Peers** tab shows the mail state of each pinned peer: unread, sent, pending and failed counts, whether
+its dispatch is on, and its recent messages and runs. It is metadata only, never message text or folder paths.
+
+- **What it needs:** both PCs run a build with `mail.db` schema v5 or later, and each has pinned the other and lists it in
+  `allowed_peers`. Upgrade the three programs together ([steps](#rust-cutover-per-pc)).
+- **No new port or firewall rule.** The local mailer asks over the port that mail already uses, on every host scan (each
+  minute by default), and stores the answer in `mail.db`. The tray only reads it and never contacts a peer. The dashboard
+  still answers on loopback only.
+
+| State | Meaning |
+|---|---|
+| ok | The last answer is recent. |
+| stale | The peer was last asked more than 5 minutes ago, so its state is unknown. The mailer may be stopped, or its `--scan-interval` is longer than that or 0. |
+| unreachable | No address answered. |
+| not supported | The peer runs an older build, it hasn't pinned or allowed this PC, or the clocks of the two PCs differ by more than 5 minutes. Its answer doesn't say which. |
+| error | Something answered, but this build can't use the answer. The card shows the reason if there is one. |
+| not asked | `policy.json` is missing or invalid, or `allowed_peers` doesn't list the peer. |
+| not checked yet | The peer is allowed, but no answer is stored yet. It stays this way while the mailer is stopped or its `--scan-interval` is 0. |
+
+A card keeps the last good answer when the state is no longer ok. It is marked as old data, with the time it was fetched.
+
 ## Open a session for a message (Rust tray)
 
 The tray's dashboard can open a Claude session in [Herdr](architecture/0008-herdr-local-sessions.md) for a received
