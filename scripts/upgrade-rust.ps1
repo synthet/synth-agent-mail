@@ -64,13 +64,18 @@ if (-not $SkipTasks) {
     $tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\AgentMail\' } | ForEach-Object {
             $action = ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' '
             if ($action.IndexOf("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                [pscustomobject]@{ Path = $_.TaskPath; Name = $_.TaskName; State = "$($_.State)"; Action = $action }
+                $program = if ($action -match 'agent-maild\.exe') { 'agent-maild.exe' } else { 'agent-mail-tray.exe' }
+                [pscustomobject]@{
+                    Path = $_.TaskPath; Name = $_.TaskName; State = "$($_.State)"; Action = $action; Program = $program
+                    # The program can run while its task shows Ready.
+                    WasRunning = "$($_.State)" -eq 'Running' -or @(Get-Installed $program).Count -gt 0
+                }
             }
         })
     if ($tasks.Count -eq 0) { throw "No task under \AgentMail\ starts a program from $InstallDir" }
     foreach ($task in $tasks) {
         if ($task.State -eq 'Disabled') {
-            throw "Task $($task.Name) is disabled. If an earlier upgrade was cut off, turn it on with: Enable-ScheduledTask -TaskPath '$($task.Path)' -TaskName '$($task.Name)'. Then run this again."
+            throw "Task $($task.Name) is disabled. If an earlier upgrade was cut off, follow 'If an upgrade was cut off' in docs/operations.md. Otherwise enable and start the task. Then run this again."
         }
         if ($task.Action.IndexOf($MailHome, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw "Task $($task.Name) uses another mail home than $MailHome"
@@ -92,7 +97,10 @@ $problems = @()
 try {
     # Copy everything next to the old programs first, so an unreadable source stops nothing.
     foreach ($name in $programs) {
-        Copy-Item -LiteralPath (Join-Path $Source $name) -Destination (Join-Path $InstallDir "$name.new") -Force
+        $new = Join-Path $InstallDir "$name.new"
+        Copy-Item -LiteralPath (Join-Path $Source $name) -Destination $new -Force
+        # A read-only program would block the next upgrade.
+        Set-ItemProperty -LiteralPath $new -Name IsReadOnly -Value $false
     }
 
     foreach ($task in $tasks) {
@@ -133,7 +141,7 @@ try {
         $path = Join-Path $InstallDir $name
         try {
             if (-not $done -and [IO.File]::Exists("$path.old")) {
-                [IO.File]::Delete($path)
+                if ([IO.File]::Exists($path)) { [IO.File]::Move($path, "$path.new") }
                 [IO.File]::Move("$path.old", $path)
             }
         } catch {
@@ -144,12 +152,19 @@ try {
         }
     }
     if ($problems.Count -gt 0) {
-        $problems += "The logon tasks stay disabled. Copy the three programs from $backup to $InstallDir, then enable the tasks."
+        $problems += "The logon tasks stay disabled. Copy the three programs from $backup to $InstallDir, delete any .exe.old file there, then enable and start each task:"
+        foreach ($task in $tasks) {
+            $problems += "Enable-ScheduledTask -TaskPath '$($task.Path)' -TaskName '$($task.Name)' | Start-ScheduledTask"
+        }
     } else {
         foreach ($task in $tasks) {
             try {
                 Enable-ScheduledTask -TaskPath $task.Path -TaskName $task.Name -ErrorAction Stop | Out-Null
-                if ($task.State -eq 'Running') { Start-ScheduledTask -TaskPath $task.Path -TaskName $task.Name -ErrorAction Stop }
+                if ($task.WasRunning) {
+                    Start-ScheduledTask -TaskPath $task.Path -TaskName $task.Name -ErrorAction Stop
+                } else {
+                    Write-Warning "Task $($task.Name) was not running, so it was not started. To start it: Start-ScheduledTask -TaskPath '$($task.Path)' -TaskName '$($task.Name)'"
+                }
             } catch {
                 $problems += "Task $($task.Name) did not start again: $($_.Exception.Message)"
             }
@@ -159,7 +174,7 @@ try {
 }
 if ($problems.Count -gt 0) { throw "The programs were replaced, but see the warnings above. Backup: $backup" }
 
-if (@($tasks | Where-Object State -eq 'Running').Count -gt 0) {
+if (@($tasks | Where-Object { $_.WasRunning -and $_.Program -eq 'agent-maild.exe' }).Count -gt 0) {
     # Not just a process: the mailer has to answer, which it does only after it has opened mail.db.
     $deadline = (Get-Date).AddSeconds(30)
     do {
@@ -167,9 +182,14 @@ if (@($tasks | Where-Object State -eq 'Running').Count -gt 0) {
         $status = "$(& (Join-Path $InstallDir 'agent-mail.exe') --home $MailHome status)"
     } until ($status -match '"mailer_running":\s*true' -or (Get-Date) -gt $deadline)
     if ($status -notmatch '"mailer_running":\s*true') {
-        throw "The new mailer does not answer. To go back, follow 'Go back to the old version' in docs/operations.md with $backup"
+        throw "The programs were replaced, but the mailer has not answered within 30 seconds. Wait a minute, then run: & '$(Join-Path $InstallDir 'agent-mail.exe')' --home '$MailHome' status. Only if mailer_running stays false, follow 'Go back to the old version' in docs/operations.md with $backup"
     }
-    $tray = @($tasks | Where-Object { $_.State -eq 'Running' -and $_.Action -match 'agent-mail-tray\.exe' })
-    if ($tray.Count -gt 0 -and @(Get-Installed 'agent-mail-tray.exe').Count -eq 0) { Write-Warning 'The tray is not running.' }
+}
+if (@($tasks | Where-Object { $_.WasRunning -and $_.Program -eq 'agent-mail-tray.exe' }).Count -gt 0) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while (@(Get-Installed 'agent-mail-tray.exe').Count -eq 0 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    if (@(Get-Installed 'agent-mail-tray.exe').Count -eq 0) { Write-Warning 'The tray is not running.' }
 }
 "Upgraded. Backup: $backup"
