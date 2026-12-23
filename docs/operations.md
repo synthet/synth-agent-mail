@@ -179,8 +179,8 @@ The new `mail.db` schema (v5) is one-way. An older `agent-mail`, `agent-maild` o
    - copies the new programs next to the old ones, then disables and stops the `\AgentMail\` tasks and ends a mailer or tray from the install folder that outlives its task;
    - copies the three old programs, `policy.json` and every `mail.db*` file that exists to `%LOCALAPPDATA%\agent-mail-backup-<time>`;
    - swaps the three programs, and puts the old ones back after an error or Ctrl+C;
-   - enables the tasks again and starts the ones that were running. If an old program can't be put back, the tasks stay disabled and a warning says so;
-   - waits until the new mailer answers.
+   - enables the tasks again, starts the ones whose program was running, and names the others. If an old program can't be put back, the tasks stay disabled and a warning says so;
+   - waits until the new mailer answers, if it was running before.
 3. If the mailer task was registered before af-4ha87, it has only the logon trigger. Register it again for the keep-alive trigger: `& $cli --home $h service install --port 47842`.
 
 `mail.db` moves to v5 the first time a new binary opens it.
@@ -193,10 +193,10 @@ The new `mail.db` schema (v5) is one-way. An older `agent-mail`, `agent-maild` o
 4. Copy the backed-up `mail.db*` files to the mail home, and the three backed-up programs to the install folder.
 5. Enable and start both tasks.
 
-**If an upgrade was cut off,** for example by a power failure, the install folder still has `.exe.old` files and the tasks may be disabled. The script refuses to run until this is cleared:
+**If an upgrade was cut off,** for example by a power failure, a closed window or Ctrl+C near the end, the install folder can still have `.exe.old` files and the tasks can be disabled. The script refuses to run until this is cleared. Keep the first backup folder: a later one can hold a mix of old and new programs.
 
-- If the script had printed "Upgraded", the new programs are in place. Delete the `.exe.old` files.
-- Otherwise close every session and end a mailer or tray that still runs. For each `.exe.old` file, delete the `.exe` with the same name if there is one, then remove `.old` from the name. Enable both tasks and run the script again.
+- If the script had printed "Upgraded", the new programs are in place. Delete the `.exe.old` files, then enable and start both tasks.
+- Otherwise close every session and end a mailer or tray that still runs. For each `.exe.old` file, delete the `.exe` with the same name if there is one, then remove `.old` from the name. Enable and start both tasks, then run the script again.
 
 ```powershell
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\agent-mail-rs'; $cli = Join-Path $bin 'agent-mail.exe'

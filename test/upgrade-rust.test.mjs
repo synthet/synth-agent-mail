@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -160,15 +160,16 @@ for (const shell of shells) {
   });
 
   // Runs the script with stand-ins for the task cmdlets, which log each call. Real tasks are never touched.
-  const upgradeWithTasks = (dir, fail) => {
+  const upgradeWithTasks = (dir, fail, state = "Running") => {
     const log = dir("calls.txt");
     const stub = dir("stub.ps1");
     writeFileSync(log, "");
     writeFileSync(stub, `
 function Get-ScheduledTask {
   foreach ($n in 'mailer', 'tray') {
-    [pscustomobject]@{ TaskPath = '\\AgentMail\\'; TaskName = $n; State = 'Running'
-      Actions = @([pscustomobject]@{ Execute = "$env:T_INSTALL\\agent-maild.exe"; Arguments = "--home $env:T_HOME" }) }
+    $exe = if ($n -eq 'mailer') { 'agent-maild.exe' } else { 'agent-mail-tray.exe' }
+    [pscustomobject]@{ TaskPath = '\\AgentMail\\'; TaskName = $n; State = $env:T_STATE
+      Actions = @([pscustomobject]@{ Execute = "$env:T_INSTALL\\$exe"; Arguments = "--home $env:T_HOME" }) }
   }
 }
 function Write-Call($verb, $name) {
@@ -182,7 +183,7 @@ function Start-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Wri
 & $env:T_SCRIPT -Source $env:T_SOURCE -InstallDir $env:T_INSTALL -MailHome $env:T_HOME -BackupRoot $env:T_BACKUPS
 `);
     const result = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", stub], { encoding: "utf8", env: {
-      ...process.env, T_SCRIPT: script, T_LOG: log, T_FAIL: fail, T_SOURCE: dir("source"), T_BACKUPS: dir("backups"),
+      ...process.env, T_SCRIPT: script, T_LOG: log, T_FAIL: fail, T_STATE: state, T_SOURCE: dir("source"), T_BACKUPS: dir("backups"),
       // Real tasks hold long paths, but TEMP on a CI runner can be a short one.
       T_INSTALL: realpathSync.native(dir("install")), T_HOME: realpathSync.native(dir("home")) } });
     return { result, calls: readFileSync(log, "utf8").trim().split(/\r?\n/) };
@@ -204,5 +205,33 @@ function Start-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Wri
     assert.notEqual(result.status, 0);
     assert.deepEqual(calls.slice(-4), ["enable mailer", "start mailer", "enable tray", "start tray"]);
     assert.deepEqual(installed(dir), oldPrograms);
+  });
+
+  test(`${shell}: a mailer that ran while its task showed Ready is started again`, async (t) => {
+    const dir = setup(t);
+    await run(dir, "install", "agent-maild.exe");
+    // The failed start ends the script before it waits for a real mailer.
+    const { result, calls } = upgradeWithTasks(dir, "start mailer", "Ready");
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(calls.slice(-3), ["enable mailer", "start mailer", "enable tray"]);
+    assert.match(errors(result), /Task tray was not running, so it was not started/);
+    assert.deepEqual(installed(dir), newPrograms);
+  });
+
+  test(`${shell}: tasks that were not running stay stopped and are named`, (t) => {
+    const dir = setup(t);
+    const { result, calls } = upgradeWithTasks(dir, "", "Ready");
+    assert.equal(result.status, 0, errors(result));
+    assert.ok(!calls.some((call) => call.startsWith("start")));
+    assert.match(errors(result), /Task mailer was not running/);
+    assert.match(errors(result), /Task tray was not running/);
+  });
+
+  test(`${shell}: a read-only source does not make the installed programs read-only`, (t) => {
+    const dir = setup(t);
+    for (const name of programs) chmodSync(join(dir("source"), name), 0o444);
+    const result = upgrade(dir);
+    assert.equal(result.status, 0, errors(result));
+    for (const name of programs) accessSync(join(dir("install"), name), constants.W_OK);
   });
 }
