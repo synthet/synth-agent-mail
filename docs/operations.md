@@ -176,13 +176,27 @@ The new `mail.db` schema (v5) is one-way. An older `agent-mail`, `agent-maild` o
 1. Close every Claude Code and Codex session on the PC. Each one holds an `agent-mail.exe mcp` process.
 2. From a normal PowerShell window in this repository, run `scripts\upgrade-rust.ps1 -WhatIf` and read the plan, then run it without `-WhatIf`. It takes the binaries from `rust\target\release`; pass `-Source <folder>` for binaries built elsewhere. The script:
    - stops with an error, before it changes anything, while a session still runs `agent-mail.exe`;
-   - disables and stops the `\AgentMail\` tasks, and ends a mailer or tray from the install folder that outlives its task;
-   - copies the three programs, `policy.json` and every `mail.db*` file that exists to `%LOCALAPPDATA%\agent-mail-backup-<time>`;
-   - replaces the three programs, and puts the old ones back if a copy fails;
-   - enables and starts the tasks again, also after an error.
+   - copies the new programs next to the old ones, then disables and stops the `\AgentMail\` tasks and ends a mailer or tray from the install folder that outlives its task;
+   - copies the three old programs, `policy.json` and every `mail.db*` file that exists to `%LOCALAPPDATA%\agent-mail-backup-<time>`;
+   - swaps the three programs, and puts the old ones back after an error or Ctrl+C;
+   - enables the tasks again and starts the ones that were running. If an old program can't be put back, the tasks stay disabled and a warning says so;
+   - waits until the new mailer answers.
 3. If the mailer task was registered before af-4ha87, it has only the logon trigger. Register it again for the keep-alive trigger: `& $cli --home $h service install --port 47842`.
 
-`mail.db` moves to v5 the first time a new binary opens it. To roll back, put the old binaries and the backed-up `mail.db*` back in place.
+`mail.db` moves to v5 the first time a new binary opens it.
+
+**Go back to the old version.** Mail that arrived after the upgrade is lost.
+
+1. Close every Claude Code and Codex session.
+2. Disable, then stop, both `\AgentMail\` tasks (`Disable-ScheduledTask`, then `Stop-ScheduledTask`, each with `-TaskPath \AgentMail\ -TaskName <name>`). End `agent-maild.exe` and `agent-mail-tray.exe` if they still run.
+3. Move `mail.db`, `mail.db-wal` and `mail.db-shm` out of the mail home. A `-wal` file left beside the restored `mail.db` can bring v5 back.
+4. Copy the backed-up `mail.db*` files to the mail home, and the three backed-up programs to the install folder.
+5. Enable and start both tasks.
+
+**If an upgrade was cut off,** for example by a power failure, the install folder still has `.exe.old` files and the tasks may be disabled. The script refuses to run until this is cleared:
+
+- If the script had printed "Upgraded", the new programs are in place. Delete the `.exe.old` files.
+- Otherwise close every session and end a mailer or tray that still runs. For each `.exe.old` file, delete the `.exe` with the same name if there is one, then remove `.old` from the name. Enable both tasks and run the script again.
 
 ```powershell
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\agent-mail-rs'; $cli = Join-Path $bin 'agent-mail.exe'
