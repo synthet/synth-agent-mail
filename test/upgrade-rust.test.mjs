@@ -160,7 +160,7 @@ for (const shell of shells) {
   });
 
   // Runs the script with stand-ins for the task cmdlets, which log each call. Real tasks are never touched.
-  const upgradeWithTasks = (dir, fail, state = "Running") => {
+  const upgradeWithTasks = (dir, fail, state = "Running", block = "") => {
     const log = dir("calls.txt");
     const stub = dir("stub.ps1");
     writeFileSync(log, "");
@@ -180,10 +180,17 @@ function Disable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) W
 function Stop-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Write-Call stop $TaskName }
 function Enable-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Write-Call enable $TaskName }
 function Start-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Write-Call start $TaskName }
+if ($env:T_BLOCK) {
+  # Once the first program is swapped, put a folder where the undo wants to move the new program.
+  function Join-Path($Path, $ChildPath) {
+    if ([IO.File]::Exists("$env:T_BLOCK.old")) { [void][IO.Directory]::CreateDirectory("$env:T_BLOCK.new") }
+    Microsoft.PowerShell.Management\\Join-Path $Path $ChildPath
+  }
+}
 & $env:T_SCRIPT -Source $env:T_SOURCE -InstallDir $env:T_INSTALL -MailHome $env:T_HOME -BackupRoot $env:T_BACKUPS
 `);
     const result = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", stub], { encoding: "utf8", env: {
-      ...process.env, T_SCRIPT: script, T_LOG: log, T_FAIL: fail, T_STATE: state, T_SOURCE: dir("source"), T_BACKUPS: dir("backups"),
+      ...process.env, T_SCRIPT: script, T_LOG: log, T_FAIL: fail, T_STATE: state, T_BLOCK: block, T_SOURCE: dir("source"), T_BACKUPS: dir("backups"),
       // Real tasks hold long paths, but TEMP on a CI runner can be a short one.
       T_INSTALL: realpathSync.native(dir("install")), T_HOME: realpathSync.native(dir("home")) } });
     return { result, calls: readFileSync(log, "utf8").trim().split(/\r?\n/) };
@@ -225,6 +232,19 @@ function Start-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Wri
     assert.ok(!calls.some((call) => call.startsWith("start")));
     assert.match(errors(result), /Task mailer was not running/);
     assert.match(errors(result), /Task tray was not running/);
+  });
+
+  test(`${shell}: when an old program can't be put back, both tasks stay off and are named`, (t) => {
+    const dir = setup(t);
+    mkdirSync(join(dir("install"), "agent-mail-tray.exe.old"));
+    const { result, calls } = upgradeWithTasks(dir, "", "Running", join(dir("install"), "agent-mail.exe"));
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(calls, ["disable mailer", "stop mailer", "disable tray", "stop tray"]);
+    const output = errors(result);
+    assert.match(output, /agent-mail\.exe could not be put back/);
+    assert.match(output, /enable and start each task/);
+    assert.match(output, /-TaskName 'mailer' Start-ScheduledTask/);
+    assert.match(output, /-TaskName 'tray' Start-ScheduledTask/);
   });
 
   test(`${shell}: a read-only source does not make the installed programs read-only`, (t) => {

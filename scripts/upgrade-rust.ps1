@@ -152,7 +152,10 @@ try {
         }
     }
     if ($problems.Count -gt 0) {
-        $problems += "The logon tasks stay disabled. Copy the three programs from $backup to $InstallDir, then enable the tasks."
+        $problems += "The logon tasks stay disabled. Copy the three programs from $backup to $InstallDir, delete any .exe.old file there, then enable and start each task:"
+        foreach ($task in $tasks) {
+            $problems += "Enable-ScheduledTask -TaskPath '$($task.Path)' -TaskName '$($task.Name)' | Start-ScheduledTask"
+        }
     } else {
         foreach ($task in $tasks) {
             try {
@@ -182,8 +185,11 @@ if (@($tasks | Where-Object { $_.WasRunning -and $_.Program -eq 'agent-maild.exe
         throw "The programs were replaced, but the mailer has not answered within 30 seconds. Wait a minute, then run: & '$(Join-Path $InstallDir 'agent-mail.exe')' --home '$MailHome' status. Only if mailer_running stays false, follow 'Go back to the old version' in docs/operations.md with $backup"
     }
 }
-if (@($tasks | Where-Object { $_.WasRunning -and $_.Program -eq 'agent-mail-tray.exe' }).Count -gt 0 -and
-    @(Get-Installed 'agent-mail-tray.exe').Count -eq 0) {
-    Write-Warning 'The tray is not running.'
+if (@($tasks | Where-Object { $_.WasRunning -and $_.Program -eq 'agent-mail-tray.exe' }).Count -gt 0) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while (@(Get-Installed 'agent-mail-tray.exe').Count -eq 0 -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 500
+    }
+    if (@(Get-Installed 'agent-mail-tray.exe').Count -eq 0) { Write-Warning 'The tray is not running.' }
 }
 "Upgraded. Backup: $backup"
