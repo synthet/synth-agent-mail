@@ -111,6 +111,7 @@ enum Command {
     /// Mark a received message read.
     Ack {
         message_id: String,
+        /// Trusted name or full fingerprint of the peer that sent it.
         #[arg(long)]
         sender: String,
     },
@@ -445,7 +446,7 @@ fn run(home: &Path, command: Command) -> Result<ExitCode, Failure> {
         }
         Command::Inbox { limit } => print(&Store::open(home)?.inbox(limit)?),
         Command::Ack { message_id, sender } => {
-            Store::open(home)?.ack(&sender.to_lowercase(), &message_id)?;
+            Store::open(home)?.ack(&sender, &message_id)?;
             print(&json!({ "acknowledged": true }));
         }
         Command::Thread { conversation_id } => print(&Store::open(home)?.thread(&conversation_id)?),

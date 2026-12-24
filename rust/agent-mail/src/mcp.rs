@@ -93,6 +93,7 @@ pub struct InboxArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AckArgs {
+    /// Trusted name or full public-key fingerprint of the peer that sent the message. Mail from a peer that is no longer trusted needs the fingerprint.
     sender: String,
     message_id: String,
 }
@@ -468,7 +469,9 @@ impl MailServer {
         )
     }
 
-    #[tool(description = "Mark a received message read locally. This does not complete a task.")]
+    #[tool(
+        description = "Mark a received message read locally. sender is the peer's trusted name or full fingerprint. This does not complete a task."
+    )]
     async fn acknowledge_message(
         &self,
         Parameters(args): Parameters<AckArgs>,
@@ -479,7 +482,7 @@ impl MailServer {
         let home = self.home.clone();
         result(
             blocking(move || {
-                Store::open(&home)?.ack(&args.sender.to_lowercase(), &args.message_id)?;
+                Store::open(&home)?.ack(&args.sender, &args.message_id)?;
                 Ok(json!({ "acknowledged": true }))
             })
             .await,
