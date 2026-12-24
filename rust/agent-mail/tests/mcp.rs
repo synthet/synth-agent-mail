@@ -468,9 +468,22 @@ async fn same_pc_sessions_leases_and_direct_messages_over_mcp() {
     assert_eq!(text(&acked["results"][1]), json!([]));
 }
 
-/// Two paired homes with mailers; Bob asks Alice a question and Alice's store gets a running run
-/// for it, bound to `token`. Returns (alice home, bob home, question, mailers).
-async fn run_for_question(dir: &Path, token: &str) -> (PathBuf, PathBuf, Value, (Mailer, Mailer)) {
+/// Bob sends Alice `message` over MCP.
+async fn bob_asks(bob: &Path, message: &str) {
+    let (home, message) = (bob.to_path_buf(), message.to_owned());
+    tokio::task::spawn_blocking(move || {
+        mcp(
+            &home,
+            json!([{ "name": "send_message", "arguments": { "recipient": "alice", "text": message, "session_id": "bob-s1" } }]),
+        )
+    })
+    .await
+    .unwrap();
+}
+
+/// Two paired homes with mailers; Bob asks Alice a question. Returns (alice home, bob home,
+/// question, mailers).
+async fn question_from_bob(dir: &Path) -> (PathBuf, PathBuf, Value, (Mailer, Mailer)) {
     let (alice, bob) = (dir.join("alice"), dir.join("bob"));
     let alice_id = cli(&alice, &["init", "--name", "alice"]);
     let bob_id = cli(&bob, &["init", "--name", "bob"]);
@@ -494,16 +507,81 @@ async fn run_for_question(dir: &Path, token: &str) -> (PathBuf, PathBuf, Value, 
     }
     allow(&alice, &["bob"]);
     allow(&bob, &["alice"]);
-    let home = bob.clone();
-    tokio::task::spawn_blocking(move || {
-        mcp(
-            &home,
-            json!([{ "name": "send_message", "arguments": { "recipient": "alice", "text": "which version?", "session_id": "bob-s1" } }]),
-        )
-    })
-    .await
-    .unwrap();
+    bob_asks(&bob, "which version?").await;
     let question = cli(&alice, &["inbox"])[0].clone();
+    (alice, bob, question, (alice_mailer, bob_mailer))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acknowledge_takes_a_trusted_name_or_a_fingerprint_and_names_an_unknown_sender() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob, question, _mailers) = question_from_bob(dir.path()).await;
+    let bob_fp = question["sender"].as_str().unwrap().to_owned();
+    let stranger = "ab".repeat(32);
+    let ack = |sender: &str, message: &Value| json!({ "name": "acknowledge_message", "arguments": { "sender": sender, "message_id": message["id"] } });
+
+    let calls = json!([
+        ack("carol", &question),
+        ack(&stranger, &question),
+        { "name": "queue_status", "arguments": {} },
+        ack("Bob", &question),
+        { "name": "fetch_inbox", "arguments": {} },
+    ]);
+    let home = alice.clone();
+    let out = tokio::task::spawn_blocking(move || mcp(&home, calls))
+        .await
+        .unwrap();
+    for (result, sender) in [
+        (&out["results"][0], "carol"),
+        (&out["results"][1], &*stranger),
+    ] {
+        assert_eq!(result["isError"], true, "{result}");
+        let error = result["text"].as_str().unwrap();
+        assert!(error.contains(sender), "names the sender: {error}");
+        assert!(
+            !error.contains("send_message"),
+            "no hint meant for sends: {error}"
+        );
+    }
+    assert_eq!(
+        text(&out["results"][2])["unread"],
+        1,
+        "nothing was acknowledged"
+    );
+    assert_eq!(
+        text(&out["results"][3])["acknowledged"],
+        true,
+        "{}",
+        out["results"][3]
+    );
+    assert_eq!(text(&out["results"][4]), json!([]));
+
+    // Mail from a peer that is no longer trusted: its name is gone, its fingerprint still works.
+    bob_asks(&bob, "one more thing").await;
+    let second = cli(&alice, &["inbox"])[0].clone();
+    assert_eq!(second["text"], "one more thing");
+    cli(&alice, &["untrust", &bob_fp]);
+    let calls = json!([
+        ack("bob", &second),
+        ack(&bob_fp.to_uppercase(), &second),
+        { "name": "fetch_inbox", "arguments": {} },
+    ]);
+    let out = tokio::task::spawn_blocking(move || mcp(&alice, calls))
+        .await
+        .unwrap();
+    assert_eq!(out["results"][0]["isError"], true);
+    assert_eq!(
+        text(&out["results"][1])["acknowledged"],
+        true,
+        "{}",
+        out["results"][1]
+    );
+    assert_eq!(text(&out["results"][2]), json!([]));
+}
+
+/// `question_from_bob`, and Alice's store gets a running run for the question, bound to `token`.
+async fn run_for_question(dir: &Path, token: &str) -> (PathBuf, PathBuf, Value, (Mailer, Mailer)) {
+    let (alice, bob, question, mailers) = question_from_bob(dir).await;
     let store = mail_core::store::Store::open(&alice).unwrap();
     store
         .start_run(&mail_core::runs::Run {
@@ -526,7 +604,7 @@ async fn run_for_question(dir: &Path, token: &str) -> (PathBuf, PathBuf, Value, 
     store
         .bind_run_token("run-1", token, mail_core::store::now_ms() + 120_000)
         .unwrap();
-    (alice, bob, question, (alice_mailer, bob_mailer))
+    (alice, bob, question, mailers)
 }
 
 #[tokio::test(flavor = "multi_thread")]

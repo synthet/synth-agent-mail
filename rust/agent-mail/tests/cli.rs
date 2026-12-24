@@ -265,6 +265,16 @@ async fn queued_while_the_mailer_is_down_then_drained() {
         2
     );
     assert_eq!(cli(&p.alice, &["status"]).await.out["sent"], 2);
+
+    let id = "00000000-0000-4000-8000-0000000000b2";
+    let unknown = cli(&p.bob, &["ack", id, "--sender", "carol"]).await;
+    assert_eq!(unknown.code, 1);
+    assert!(unknown.err.contains("carol"), "{}", unknown.err);
+    let acked = cli(&p.bob, &["ack", id, "--sender", "Alice"]).await;
+    assert_eq!(acked.code, 0, "{}", acked.err);
+    let left = cli(&p.bob, &["inbox"]).await.out;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["text"], "first");
     drop(p.bob_mailer);
 }
 

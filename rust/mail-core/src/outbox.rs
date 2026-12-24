@@ -329,8 +329,55 @@ impl Store {
             .map_err(db)
     }
 
-    /// TS `acknowledge()`: only a message in the inbox can be acknowledged.
+    /// The fingerprint `ack` looks for. A full fingerprint counts when it is trusted or has sent
+    /// mail here, so mail from a peer that is no longer trusted can still be acknowledged, and it
+    /// is never compared with names. Anything else must be the name of exactly one trusted peer.
+    fn inbox_sender(&self, sender: &str) -> Result<String> {
+        let wanted = sender.to_lowercase();
+        if crate::js::is_fingerprint(&wanted) {
+            let known: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM contacts WHERE fingerprint = ?1)
+                         OR EXISTS (SELECT 1 FROM inbox WHERE sender = ?1)",
+                    [&wanted],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            return if known {
+                Ok(wanted)
+            } else {
+                Err(invalid(
+                    "sender",
+                    format!("no trusted peer or received message has the fingerprint \"{sender}\""),
+                ))
+            };
+        }
+        let mut named = self
+            .contacts()?
+            .into_iter()
+            .filter(|contact| contact.identity.name.to_lowercase() == wanted);
+        match (named.next(), named.next()) {
+            (Some(contact), None) => Ok(contact.fingerprint),
+            (None, _) => Err(invalid(
+                "sender",
+                format!(
+                    "\"{sender}\" is not a trusted peer name; use the sender's full fingerprint"
+                ),
+            )),
+            _ => Err(invalid(
+                "sender",
+                format!(
+                    "more than one trusted peer is named \"{sender}\"; use the full fingerprint"
+                ),
+            )),
+        }
+    }
+
+    /// Marks a received message read. `sender` is a trusted name or a full fingerprint. As in TS
+    /// `acknowledge()`, only a message in the inbox can be acknowledged.
     pub fn ack(&self, sender: &str, id: &str) -> Result<()> {
+        let sender = self.inbox_sender(sender)?;
         let known: bool = self
             .conn
             .query_row(
@@ -600,18 +647,12 @@ impl Store {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_expired_row_is_not_retried_counted_or_reported_as_queued() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(dir.path()).unwrap();
-        let alice = crate::Identity::generate("alice").unwrap();
-        let bob = crate::Identity::generate("bob").unwrap();
-        store.trust(&bob.public(), None, None).unwrap();
-        let message = crate::envelope::Message {
+    fn task(from: &crate::Identity, to: &crate::Identity) -> Message {
+        Message {
             id: "00000000-0000-4000-8000-0000000000a9".into(),
             conversation_id: "00000000-0000-4000-8000-0000000000a8".into(),
-            sender: alice.fingerprint().unwrap(),
-            recipient: bob.fingerprint().unwrap(),
+            sender: from.fingerprint().unwrap(),
+            recipient: to.fingerprint().unwrap(),
             text: "do this".into(),
             created_at: 1,
             origin: crate::envelope::Origin {
@@ -629,7 +670,79 @@ mod tests {
             checkout: None,
             intent: Some(crate::envelope::Intent::Task),
             signature: String::new(),
+        }
+    }
+
+    #[test]
+    fn ack_needs_one_trusted_name_or_a_known_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let me = crate::Identity::generate("me").unwrap();
+        let [bob, twin, other_twin] =
+            ["Bob", "twin", "Twin"].map(|name| crate::Identity::generate(name).unwrap());
+        let bob_fp = bob.fingerprint().unwrap();
+        // A trusted peer whose name is Bob's fingerprint must not get in the way of Bob's mail.
+        let impostor = crate::Identity::generate(&bob_fp).unwrap();
+        for peer in [&bob, &twin, &other_twin, &impostor] {
+            store.trust(&peer.public(), None, None).unwrap();
+        }
+        let message = task(&bob, &me);
+        store.receive(&message).unwrap();
+        let refused = |sender: &str, id: &str| store.ack(sender, id).unwrap_err().to_string();
+
+        for sender in ["carol", "", &"ab".repeat(32)] {
+            let error = refused(sender, &message.id);
+            assert!(error.contains(&format!("\"{sender}\"")), "{error}");
+        }
+        let error = refused("TWIN", &message.id);
+        assert!(
+            error.contains("\"TWIN\"") && error.contains("fingerprint"),
+            "{error}"
+        );
+        for sender in ["bob", &bob_fp] {
+            let error = refused(sender, "00000000-0000-4000-8000-0000000000ff");
+            assert!(error.contains("Unknown inbox message"), "{error}");
+        }
+        assert!(!store.is_acked(&bob_fp, &message.id).unwrap());
+
+        store.ack(&bob_fp, &message.id).unwrap();
+        assert!(store.is_acked(&bob_fp, &message.id).unwrap());
+    }
+
+    #[test]
+    fn ack_by_name_and_by_an_untrusted_peers_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let me = crate::Identity::generate("me").unwrap();
+        let bob = crate::Identity::generate("Bob").unwrap();
+        let bob_fp = store.trust(&bob.public(), None, None).unwrap();
+        let first = task(&bob, &me);
+        let second = Message {
+            id: "00000000-0000-4000-8000-0000000000aa".into(),
+            ..first.clone()
         };
+        store.receive(&first).unwrap();
+        store.receive(&second).unwrap();
+
+        store.ack("bOB", &first.id).unwrap();
+        assert!(store.is_acked(&bob_fp, &first.id).unwrap());
+
+        assert!(store.untrust(&bob_fp).unwrap());
+        assert!(store.ack("Bob", &second.id).is_err());
+        let error = store.ack(&bob_fp, "missing").unwrap_err().to_string();
+        assert!(error.contains("Unknown inbox message"), "{error}");
+        store.ack(&bob_fp.to_uppercase(), &second.id).unwrap();
+        assert!(store.is_acked(&bob_fp, &second.id).unwrap());
+    }
+
+    #[test]
+    fn an_expired_row_is_not_retried_counted_or_reported_as_queued() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let alice = crate::Identity::generate("alice").unwrap();
+        let bob = crate::Identity::generate("bob").unwrap();
+        store.trust(&bob.public(), None, None).unwrap();
+        let message = task(&alice, &bob);
         store.queue(&message, true).unwrap();
         assert_eq!(store.due_outbox(i64::MAX as u64, 10).unwrap().len(), 1);
         assert_eq!(store.counts().unwrap().pending, 1);
