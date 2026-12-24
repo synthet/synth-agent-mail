@@ -275,6 +275,32 @@ async fn queued_while_the_mailer_is_down_then_drained() {
     let left = cli(&p.bob, &["inbox"]).await.out;
     assert_eq!(left.as_array().unwrap().len(), 1);
     assert_eq!(left[0]["text"], "first");
+
+    cli(&p.bob, &["policy", "init"]).await;
+    allow(&p.bob, &["alice"]);
+    let first = left[0]["id"].as_str().unwrap();
+    let reply = |sender| {
+        [
+            "reply",
+            "--sender",
+            sender,
+            "--message-id",
+            first,
+            "--text",
+            "got it",
+            "--wait-ms",
+            "0",
+        ]
+    };
+    let unknown = cli(&p.bob, &reply("carol")).await;
+    assert_eq!(unknown.code, 1);
+    assert!(unknown.err.contains("carol"), "{}", unknown.err);
+    assert_eq!(cli(&p.bob, &["status"]).await.out["pending"], 0);
+    // Bob's mailer only receives, so his reply stays queued.
+    let replied = cli(&p.bob, &reply("Alice")).await;
+    assert_eq!(replied.code, 2, "{}", replied.err);
+    assert_eq!(replied.out["status"], "queued");
+    assert_eq!(cli(&p.bob, &["status"]).await.out["pending"], 1);
     drop(p.bob_mailer);
 }
 

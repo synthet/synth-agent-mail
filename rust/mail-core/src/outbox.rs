@@ -329,10 +329,11 @@ impl Store {
             .map_err(db)
     }
 
-    /// The fingerprint `ack` looks for. A full fingerprint counts when it is trusted or has sent
-    /// mail here, so mail from a peer that is no longer trusted can still be acknowledged, and it
-    /// is never compared with names. Anything else must be the name of exactly one trusted peer.
-    fn inbox_sender(&self, sender: &str) -> Result<String> {
+    /// The fingerprint of a received message's sender, for `ack` and `send::reply`. A full
+    /// fingerprint counts when it is trusted or has sent mail here, so mail from a peer that is no
+    /// longer trusted can still be acknowledged, and it is never compared with names. Anything else
+    /// must be the name of exactly one trusted peer.
+    pub(crate) fn inbox_sender(&self, sender: &str) -> Result<String> {
         let wanted = sender.to_lowercase();
         if crate::js::is_fingerprint(&wanted) {
             let known: bool = self

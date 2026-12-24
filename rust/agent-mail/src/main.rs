@@ -167,7 +167,7 @@ enum Command {
     /// Reply to a received message in its thread. With --run, answer the run's own message
     /// (token from AGENT_MAIL_RUN_TOKEN, always automatic, once).
     Reply {
-        /// Fingerprint of the peer that sent the message (not with --run).
+        /// Trusted name or full fingerprint of the peer that sent the message (not with --run).
         #[arg(long, required_unless_present = "run", conflicts_with = "run")]
         sender: Option<String>,
         /// Id of the received message (not with --run).

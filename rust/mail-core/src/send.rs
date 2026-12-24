@@ -97,6 +97,7 @@ pub const MAX_AUTO_HOP: u8 = 6;
 /// TS `peerReplyShape`: answer a stored message.
 #[derive(Clone, Debug, Default)]
 pub struct ReplyRequest {
+    /// A trusted name or a full fingerprint, as for `Store::ack`.
     pub sender: String,
     pub message_id: String,
     pub text: String,
@@ -117,7 +118,7 @@ pub fn reply(
     request: ReplyRequest,
     accepts: impl FnOnce(&str) -> Option<Envelope>,
 ) -> std::result::Result<Delivery, SendError> {
-    let sender = request.sender.to_lowercase();
+    let sender = store.inbox_sender(&request.sender)?;
     let original = store
         .inbox_message(&sender, &request.message_id)?
         .ok_or_else(|| SendError::Other(invalid("message_id", "Unknown inbox message")))?;
