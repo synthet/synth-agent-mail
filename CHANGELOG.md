@@ -16,6 +16,7 @@ All notable changes to this project are recorded here.
 ### Fixed
 
 - Rust `acknowledge_message` and `agent-mail ack --sender` take a trusted peer name as well as the full fingerprint, like `send_message`. A sender that is neither a trusted name nor a known fingerprint, or a name that several trusted peers share, gives an error that names it. Mail from a peer that is no longer trusted can still be acknowledged by fingerprint.
+- Rust `reply_to_message` and `agent-mail reply --sender` take a trusted peer name too, with the same errors for an unknown or shared name. A headless run still names the sender of its own message by fingerprint only.
 - Headless runs the tray starts (the dispatch responder and the relay) no longer get other threads' peer mail. `claude -p` still runs the user's hooks, so the inject hook added up to five unseen messages per hook event (SessionStart, UserPromptSubmit, Stop) to each run's context, where an automatic reply could quote them. The tray now sets `AGENT_MAIL_NO_INJECT=1`. While it is non-empty, `hook inject` prints nothing and the plain `digest` prints an empty list; `hook gate`, `hook ledger` and `digest --unseen` are unchanged. Other launchers may set it too. It takes effect only once the hooks run an `agent-mail` build that includes this change.
 
 ## [0.4.0] — 2026-11-17

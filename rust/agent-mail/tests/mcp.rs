@@ -579,6 +579,51 @@ async fn acknowledge_takes_a_trusted_name_or_a_fingerprint_and_names_an_unknown_
     assert_eq!(text(&out["results"][2]), json!([]));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn reply_takes_a_trusted_name_or_a_fingerprint_and_names_an_unknown_sender() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob, question, _mailers) = question_from_bob(dir.path()).await;
+    let bob_fp = question["sender"].as_str().unwrap().to_owned();
+    let stranger = "ab".repeat(32);
+    let reply = |sender: &str, message: &str| json!({ "name": "reply_to_message", "arguments": { "sender": sender, "message_id": question["id"], "text": message } });
+
+    let calls = json!([
+        reply("carol", "to nobody"),
+        reply(&stranger, "to nobody"),
+        { "name": "queue_status", "arguments": {} },
+        reply("Bob", "by name"),
+        reply(&bob_fp, "by fingerprint"),
+    ]);
+    let out = tokio::task::spawn_blocking(move || mcp(&alice, calls))
+        .await
+        .unwrap();
+    let results = out["results"].as_array().unwrap();
+    for (result, sender) in [(&results[0], "carol"), (&results[1], &*stranger)] {
+        assert_eq!(result["isError"], true, "{result}");
+        let error = result["text"].as_str().unwrap();
+        assert!(error.contains(sender), "names the sender: {error}");
+    }
+    let status = text(&results[2]);
+    assert_eq!(
+        (&status["pending"], &status["sent"]),
+        (&json!(0), &json!(0)),
+        "nothing was queued"
+    );
+    for result in &results[3..5] {
+        assert_eq!(text(result)["status"], "delivered", "{result}");
+    }
+
+    let inbox = cli(&bob, &["inbox"]);
+    let answers = inbox.as_array().unwrap();
+    assert_eq!(answers.len(), 2, "{inbox}");
+    for expected in ["by name", "by fingerprint"] {
+        let answer = answers.iter().find(|a| a["text"] == expected).unwrap();
+        assert_eq!(answer["in_reply_to"], question["id"]);
+        assert_eq!(answer["conversation_id"], question["conversation_id"]);
+        assert_eq!(answer["to_session"], "bob-s1");
+    }
+}
+
 /// `question_from_bob`, and Alice's store gets a running run for the question, bound to `token`.
 async fn run_for_question(dir: &Path, token: &str) -> (PathBuf, PathBuf, Value, (Mailer, Mailer)) {
     let (alice, bob, question, mailers) = question_from_bob(dir).await;
@@ -664,6 +709,7 @@ async fn run_mode_offers_only_the_run_bound_tools_and_replies_once_to_the_runs_m
                 { "name": "mailbox_list_sessions", "arguments": {} },
                 { "name": "mailbox_publish", "arguments": { "session_id": "rev", "agent_id": reviewer, "body": "bob asked which version" } },
                 { "name": "reply_to_message", "arguments": { "sender": sender, "message_id": other_id, "text": "redirected" } },
+                { "name": "reply_to_message", "arguments": { "sender": "bob", "message_id": id, "text": "by name" } },
                 { "name": "reply_to_message", "arguments": { "sender": sender, "message_id": id, "text": "v0.4.0", "automatic": false } },
                 { "name": "reply_to_message", "arguments": { "sender": sender, "message_id": id, "text": "again" } },
             ]),
@@ -694,18 +740,25 @@ async fn run_mode_offers_only_the_run_bound_tools_and_replies_once_to_the_runs_m
     assert!(!results[3]["isError"].as_bool().unwrap(), "{}", results[3]);
     let published = text(&results[4]);
     assert_eq!(published["duplicate"], false, "{published}");
-    assert!(results[5]["text"]
-        .as_str()
-        .unwrap()
-        .contains("only the message it was started for"));
-    assert_eq!(text(&results[6])["status"], "delivered", "{}", results[6]);
+    // Another message, or the right one with the sender's trusted name: a run takes only the
+    // fingerprint of its own message's sender.
+    for refused in &results[5..7] {
+        assert!(
+            refused["text"]
+                .as_str()
+                .unwrap()
+                .contains("only the message it was started for"),
+            "{refused}"
+        );
+    }
+    assert_eq!(text(&results[7])["status"], "delivered", "{}", results[7]);
     assert!(
-        results[7]["text"]
+        results[8]["text"]
             .as_str()
             .unwrap()
             .contains("already replied"),
         "{}",
-        results[7]
+        results[8]
     );
 
     // The run published under its own alias, not as this PC's host agent.
