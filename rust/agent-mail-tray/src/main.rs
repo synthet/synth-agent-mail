@@ -118,8 +118,9 @@ mod win {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, GetMessageW, MessageBoxW, PostQuitMessage, SetTimer, TranslateMessage,
-        IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MSG,
+        CreateIconFromResourceEx, DispatchMessageW, GetMessageW, GetSystemMetrics, MessageBoxW,
+        PostQuitMessage, SetTimer, TranslateMessage, IDYES, LR_DEFAULTCOLOR, MB_DEFBUTTON2,
+        MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_YESNO, MSG, SM_CXSMICON,
         SW_SHOWNORMAL, WM_TIMER,
     };
 
@@ -210,18 +211,66 @@ mod win {
         answer == IDYES
     }
 
-    fn icon() -> Result<Icon, Failure> {
-        let decoder = png::Decoder::new(std::io::Cursor::new(
-            &include_bytes!("../assets/icon-256.png")[..],
-        ));
-        let mut reader = decoder.read_info()?;
-        let mut pixels = vec![0; reader.output_buffer_size()];
-        let info = reader.next_frame(&mut pixels)?;
-        pixels.truncate(info.buffer_size());
-        if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
-            return Err("icon-256.png must be 8-bit RGBA".into());
+    const ICON: &[u8] = include_bytes!("../../../assets/icon.ico");
+
+    /// The image in an `.ico` file for `size` pixels: that size, else the next larger one, else the
+    /// largest. The small images are drawn by hand, so a shrunk large one is not the same picture.
+    fn icon_frame(ico: &[u8], size: u32) -> Option<(u32, &[u8])> {
+        let number = |at: usize| {
+            let bytes = ico.get(at..at + 4)?;
+            Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
+        };
+        let count = u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?);
+        (0..usize::from(count))
+            .filter_map(|index| {
+                let entry = 6 + index * 16;
+                // A width of 256 is stored as 0.
+                let width = match *ico.get(entry)? {
+                    0 => 256,
+                    width => u32::from(width),
+                };
+                let start = number(entry + 12)?;
+                let end = start.checked_add(number(entry + 8)?)?;
+                Some((width, ico.get(start..end)?))
+            })
+            .min_by_key(|(width, _)| (*width < size, width.abs_diff(size)))
+    }
+
+    fn icon(size: u32) -> Result<Icon, Failure> {
+        let (_, frame) = icon_frame(ICON, size).ok_or("icon.ico has no usable image")?;
+        // Windows wants the image DWORD-aligned, which it is not inside the file.
+        let aligned: Vec<u32> = frame
+            .chunks(4)
+            .map(|chunk| {
+                let mut word = [0; 4];
+                word[..chunk.len()].copy_from_slice(chunk);
+                u32::from_ne_bytes(word)
+            })
+            .collect();
+        let handle = unsafe {
+            CreateIconFromResourceEx(
+                aligned.as_ptr().cast(),
+                frame.len() as u32,
+                1,
+                0x0003_0000,
+                size as i32,
+                size as i32,
+                LR_DEFAULTCOLOR,
+            )
+        };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().into());
         }
-        Ok(Icon::from_rgba(pixels, info.width, info.height)?)
+        // The icon owns the handle from here on.
+        Ok(Icon::from_handle(handle as isize))
+    }
+
+    /// The tray's icon size at the display's scaling. `dpi_aware` must have run.
+    fn small_icon_size() -> u32 {
+        match unsafe { GetSystemMetrics(SM_CXSMICON) } {
+            size if size > 0 => size as u32,
+            _ => 16,
+        }
     }
 
     fn mailer_running(home: &Path) -> bool {
@@ -296,7 +345,7 @@ mod win {
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Agent Mail")
-            .with_icon(icon()?)
+            .with_icon(icon(small_icon_size())?)
             .build()?;
         let url = dashboard_url(port);
 
@@ -389,5 +438,19 @@ mod win {
         }
         drop(tray);
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_tray_icon_is_the_image_drawn_for_its_size() {
+            for (size, expected) in [(16, 16), (20, 24), (24, 24), (32, 32), (40, 48), (300, 256)] {
+                assert_eq!(icon_frame(ICON, size).unwrap().0, expected, "{size} px");
+                icon(size).unwrap_or_else(|error| panic!("{size} px: {error}"));
+            }
+            assert!(icon_frame(&ICON[..20], 16).is_none(), "a cut-off file");
+        }
     }
 }
