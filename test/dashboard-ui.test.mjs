@@ -3,6 +3,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { dashboardHtml } from "../dist/dashboard.js";
+import { faviconSvg } from "../dist/favicon.js";
 
 /** Just enough DOM to run the dashboard script: elements, children, text, class names, events. */
 class FakeElement {
@@ -179,4 +180,15 @@ test("the Peers tab shows peer text as text, marks old data, and keeps its lists
   inbox.open = true; inbox.dispatch("toggle");
   await ui.refresh(data);
   assert.deepEqual(ui.details("peers").map((d) => d.open), [true, false, false, false], "a refresh keeps the opened list open");
+});
+
+test("both dashboard pages link only the .ico and show the 32 px mark in the header", () => {
+  const rustHtml = readFileSync(new URL("../rust/agent-mail-tray/assets/dashboard.html", import.meta.url), "utf8");
+  const paths = (svg) => [...svg.matchAll(/<path d="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(paths(faviconSvg).length, 2);
+  for (const html of [dashboardHtml, rustHtml]) {
+    // A linked SVG would win over the .ico and its hand-drawn 16 px image.
+    assert.deepEqual([...html.matchAll(/<link rel="icon" href="([^"?]+)/g)].map((m) => m[1]), ["/favicon.ico"]);
+    assert.deepEqual(paths(html.match(/<svg class="brand-mark"[\s\S]*?<\/svg>/)[0]), paths(faviconSvg));
+  }
 });
