@@ -1,4 +1,8 @@
+<img src="assets/icon-256.png" width="96" height="96" alt="Synth Agent Mail icon">
+
 # Synth Agent Mail
+
+Encrypted peer-to-peer mail between coding agents on paired PCs, with an MCP server and a Windows tray app.
 
 > **The TypeScript stack is frozen and deprecated; the Rust stack is primary.** The TypeScript peer
 > (`node dist/cli.js`), its tray and its MCP server get no new pairings and no new features. Each PC
@@ -76,7 +80,7 @@ Build first, then add one stdio server to each agent's user config, so every pro
 
 | Agent | User config |
 | --- | --- |
-| Claude Code | `claude mcp add --scope user agent-mail -- node C:/path/to/synthet-agent-mailbox/dist/cli.js mcp --no-listen --harness claude-code --agent-name claude --model claude` |
+| Claude Code | `claude mcp add --scope user agent-mail -- node C:/path/to/synth-agent-mail/dist/cli.js mcp --no-listen --harness claude-code --agent-name claude --model claude` |
 | Cursor | `~/.cursor/mcp.json` |
 | Codex | `~/.codex/config.toml` |
 | Grok | `~/.grok/config.toml` |
@@ -90,7 +94,7 @@ Codex:
 ```toml
 [mcp_servers.agent-mail]
 command = "node"
-args = ["C:/path/to/synthet-agent-mailbox/dist/cli.js", "mcp", "--no-listen", "--harness", "codex", "--agent-name", "codex", "--model", "codex"]
+args = ["C:/path/to/synth-agent-mail/dist/cli.js", "mcp", "--no-listen", "--harness", "codex", "--agent-name", "codex", "--model", "codex"]
 ```
 
 Grok uses the same table with `--harness grok --agent-name grok --model grok`.
