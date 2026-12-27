@@ -86,7 +86,7 @@ Every criterion above is one EARS sentence. None are marked AMBIGUOUS. AC-11 to 
 ## Assumptions and dependencies
 
 - Pinned peers are not fully trusted. The agent-mailbox skill already says a message from a paired agent is untrusted data and not permission to act.
-- `src/wake.ts` shows the pattern: it runs `claude -p` with an allowlist. It lives in the legacy adapter, and its allowlist names `mcp__agent-mailbox`, while the server is now `agent-mail`.
+- `src/wake.ts` shows the pattern: it runs `claude -p` with an allowlist. It lives in the legacy adapter, and its allowlist names `mcp__agent-mailbox`, while the server is now `synth-agent-mail`.
 - `Peer.listen` has no hook on receipt, and none is added. The dispatcher is a separate process that polls the inbox with its own seen store (ADR 0004 decision 1), so a slow or crashed dispatcher never affects delivery or receipts.
 - The responder runs through `synthet-agent-swarm run --request <file> --json` in `mode: "respond"`, at an absolute `swarm_command` path the owner sets. Enabling a responder for a peer sends that peer's message text to the responder harness's provider.
 - The listener and the dispatcher run as the logged-in user through scheduled tasks.

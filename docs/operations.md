@@ -190,7 +190,7 @@ What is deployed now differs from the ADR's first plan. The Rust stack runs besi
 | Dispatch | `node dist\cli.js dispatch`, if a task runs it | the tray's consumer |
 | Tray | `dist\AgentMailTray.exe` (`tray-host.js`, 8788), `Agent Mailbox.lnk` in Startup | `agent-mail-tray.exe` on 8796, task `\AgentMail\agent-mail-tray-<id>` |
 | Hooks | `node …\dist\cli.js hook inject\|gate\|ledger`, `digest` | `agent-mail.exe --home <h> hook inject\|gate\|ledger`, `digest` |
-| MCP `agent-mail` | `node …\dist\cli.js mcp` | `agent-mail.exe --home <h> mcp` |
+| MCP `synth-agent-mail` (older entries: `agent-mail`) | `node …\dist\cli.js mcp` | `agent-mail.exe --home <h> mcp` |
 
 Before you start: T-7 and T-10 must be merged. Build the three Rust binaries from that commit; a PC without a toolchain gets them from one that has one, with `SHA256SUMS` checked.
 
@@ -249,16 +249,18 @@ $h = Join-Path $env:USERPROFILE '.agent-mail-rs'; $ts = Join-Path $env:USERPROFI
    - `… digest --session <harness>`
 
    For a project, `& $cli --home $h harness install --target <project> --harness claude` writes `.claude\agent-mailbox.hooks.json`, which you then merge into `.claude\settings.json`; `codex` writes `.codex\hooks.json` directly. The template holds only the `inject` and `digest` commands, so add `hook gate` and `hook ledger` by hand. TS entries already merged into a `settings.json` stay there until you replace them.
-5. **MCP.** Register the Rust binary as `synth-agent-mail` and remove the older `agent-mail` and `agent-mail-rs` entries, or a session has the tools twice. For Claude Code: `claude mcp remove -s user agent-mail; claude mcp add -s user synth-agent-mail -- $cli --home $h mcp --harness claude-code --agent-name claude`. For Codex, rename `[mcp_servers.agent-mail]` to `[mcp_servers.synth-agent-mail]` in `~\.codex\config.toml`. Do the same for every other entry step 1 found (Cursor, Gemini, Antigravity). Restart the sessions so they pick it up.
-6. **Check before stopping TS.** In a fresh session, `whoami` must show the Rust fingerprint, and a test message from a peer must arrive in the Rust inbox. If hooks are wired, the message must also show up through the Rust `hook inject`. No peer may still depend on `:47832` (step 1). Don't stop TS until all of this passes.
+5. **MCP.** Register the Rust binary as `synth-agent-mail` and remove the older `agent-mail` and `agent-mail-rs` entries, or a session has the tools twice. For Claude Code: `claude mcp remove -s user agent-mail`, the same for `agent-mail-rs` if it is there, then `claude mcp add -s user synth-agent-mail -- $cli --home $h mcp --harness claude-code --agent-name claude`. For Codex, rename `[mcp_servers.agent-mail]` to `[mcp_servers.synth-agent-mail]` in `~\.codex\config.toml`. Do the same for every other entry step 1 found (Cursor, Gemini, Antigravity).
+
+   **Change the rules in the same step.** Every permission rule and hook matcher that names the server's tools goes from `mcp__agent-mail__…` to `mcp__synth-agent-mail__…`, also the matchers of `hook gate` and `hook ledger` from step 4. One with the older name stops matching without a message: the gate and the ledger no longer run, and a deny rule no longer denies. The plugin's own hooks accept both names. Then restart the sessions so they pick it up.
+6. **Check before stopping TS.** In a fresh session, `whoami` must show the Rust fingerprint, and a test message from a peer must arrive in the Rust inbox. If hooks are wired, the message must also show up through the Rust `hook inject`, and a send must add a line to `ledger.jsonl` when `hook ledger` is one of them. No peer may still depend on `:47832` (step 1). Don't stop TS until all of this passes.
 7. **Stop and disable TS.**
    - Quit the TS tray: `dist\AgentMailTray.exe --quit`.
    - Move `Agent Mailbox.lnk` out of the Startup folder into a backup folder; don't delete it.
    - For each TS task from step 1 (the listener, and dispatch if there is one), run `Disable-ScheduledTask -TaskPath <path> -TaskName <name>`, then `Stop-ScheduledTask`. Stopping a task can leave its `node` running, so check the process that owns 47832. If its command line is `dist\cli.js listen`, stop that PID. Do the same for a `dist\cli.js dispatch` process.
    - Leave `$ts` in place.
-8. **Receipts.** Nothing answers on 47832 or 8788. `http://127.0.0.1:47842/capabilities` and `http://127.0.0.1:8796/dashboard` answer. `claude mcp get agent-mail` shows `agent-mail.exe`. After a logon, only the Rust tasks start.
+8. **Receipts.** Nothing answers on 47832 or 8788. `http://127.0.0.1:47842/capabilities` and `http://127.0.0.1:8796/dashboard` answer. `claude mcp get synth-agent-mail` shows `agent-mail.exe`, and `claude mcp get agent-mail` finds no server. After a logon, only the Rust tasks start.
 
-**Rollback:** re-enable and start the TS tasks recorded in step 1, put `Agent Mailbox.lnk` back, and point the hooks and MCP at `dist\cli.js` again. `migrate` changed nothing in `$ts`, so the TS stack resumes where it stopped. Mail received only by Rust meanwhile stays in `mail.db`.
+**Rollback:** re-enable and start the TS tasks recorded in step 1, put `Agent Mailbox.lnk` back, and point the hooks and the MCP entry `synth-agent-mail` at `dist\cli.js` again. `migrate` changed nothing in `$ts`, so the TS stack resumes where it stopped. Mail received only by Rust meanwhile stays in `mail.db`.
 
 ## Backup
 
