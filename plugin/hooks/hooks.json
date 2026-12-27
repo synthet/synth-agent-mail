@@ -37,7 +37,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__plugin_agent-mail_agent-mail__(send_message|mailbox_publish)|mcp__agent-mail__(send_message|mailbox_publish)",
+        "matcher": "mcp__(plugin_agent-mail_)?(synth-)?agent-mail__(send_message|mailbox_publish)",
         "hooks": [
           {
             "type": "command",
@@ -50,7 +50,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "mcp__plugin_agent-mail_agent-mail__(send_message|mailbox_publish)|mcp__agent-mail__(send_message|mailbox_publish)",
+        "matcher": "mcp__(plugin_agent-mail_)?(synth-)?agent-mail__(send_message|mailbox_publish)",
         "hooks": [
           {
             "type": "command",

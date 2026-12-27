@@ -80,7 +80,7 @@ Build first, then add one stdio server to each agent's user config, so every pro
 
 | Agent | User config |
 | --- | --- |
-| Claude Code | `claude mcp add --scope user agent-mail -- node C:/path/to/synth-agent-mail/dist/cli.js mcp --no-listen --harness claude-code --agent-name claude --model claude` |
+| Claude Code | `claude mcp add --scope user synth-agent-mail -- node C:/path/to/synth-agent-mail/dist/cli.js mcp --no-listen --harness claude-code --agent-name claude --model claude` |
 | Cursor | `~/.cursor/mcp.json` |
 | Codex | `~/.codex/config.toml` |
 | Grok | `~/.grok/config.toml` |
@@ -92,7 +92,7 @@ Cursor, Antigravity, and Gemini CLI take the same JSON. See `config/cursor-mcp.e
 Codex:
 
 ```toml
-[mcp_servers.agent-mail]
+[mcp_servers.synth-agent-mail]
 command = "node"
 args = ["C:/path/to/synth-agent-mail/dist/cli.js", "mcp", "--no-listen", "--harness", "codex", "--agent-name", "codex", "--model", "codex"]
 ```
@@ -131,7 +131,7 @@ Put the stable values in that harness's MCP config. A chat session id is not ava
 ```json
 {
   "mcpServers": {
-    "agent-mail": {
+    "synth-agent-mail": {
       "command": "node",
       "args": ["${workspaceFolder}/dist/cli.js", "mcp", "--harness", "cursor", "--agent-name", "cursor", "--model", "composer"]
     }

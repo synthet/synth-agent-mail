@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-mail": {
+    "synth-agent-mail": {
       "command": "node",
       "args": [
         "C:/path/to/synthet-agent-mailbox/dist/cli.js",
