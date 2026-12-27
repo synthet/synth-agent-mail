@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-mail": {
+    "synth-agent-mail": {
       "type": "stdio",
       "command": "node",
       "args": [

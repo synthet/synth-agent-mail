@@ -7,7 +7,7 @@ session instead of waiting for someone to poll.
 | --- | --- |
 | `monitors/monitors.json` | Runs `scripts/monitor.mjs`, which runs `agent-mail watch` and prints one line per new message: sender, thread and id, never the text. It restarts `watch` if it exits. |
 | `hooks/hooks.json` | `SessionStart`, `UserPromptSubmit`, `Stop`: `hook inject` adds unseen mail as `<untrusted-remote-message>` blocks. `PreToolUse` on sends: `hook gate` (`onFailure: block`). `PostToolUse` on sends: `hook ledger`. `SessionEnd`: `hook end` ends the journal session with this session id and releases its leases. |
-| `.mcp.json` | The agent-mail MCP server with `--no-listen`, so the scheduled listener stays the only receiver. |
+| `.mcp.json` | The MCP server `synth-agent-mail` with `--no-listen`, so the scheduled listener stays the only receiver. |
 | `skills/agent-mail` | How to read, answer and lease a thread, and the loop rules. |
 
 ## Before you install
@@ -16,8 +16,9 @@ session instead of waiting for someone to poll.
 2. **Create the send policy.** The gate denies every send until `~/.agent-mail/policy.json` exists and lists the
    peer: `node dist/cli.js policy init`, add the peer to `allowed_peers`, then `node dist/cli.js policy check`.
 3. Keep a receiver running on the PC (the `AgentMailListener` task or the tray). The plugin never listens.
-4. If `~/.claude.json` already defines an `agent-mail` MCP server, remove it or the session will have both
-   `agent-mail` and `plugin:agent-mail:agent-mail`. The gate and ledger match both names.
+4. If `~/.claude.json` already defines a `synth-agent-mail` or `agent-mail` MCP server, remove it or the session has
+   the same tools twice, from that entry and from `plugin:agent-mail:synth-agent-mail`. The gate and ledger match all
+   of these names.
 
 ## Install
 

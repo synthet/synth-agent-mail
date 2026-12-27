@@ -26,7 +26,7 @@ test("plugin files parse and follow the documented shapes", () => {
   for (const monitor of json("monitors/monitors.json")) {
     assert.deepEqual(Object.keys(monitor).sort(), ["command", "description", "name"], "monitor entries are strict");
   }
-  assert.deepEqual(json(".mcp.json").mcpServers["agent-mail"].args.slice(1, 3), ["mcp", "--no-listen"]);
+  assert.deepEqual(json(".mcp.json").mcpServers["synth-agent-mail"].args.slice(1, 3), ["mcp", "--no-listen"]);
   const { hooks } = json("hooks/hooks.json");
   for (const [event, groups] of Object.entries(hooks)) {
     for (const group of groups) for (const hook of group.hooks) {
@@ -36,8 +36,14 @@ test("plugin files parse and follow the documented shapes", () => {
   }
   assert.equal(hooks.PreToolUse[0].hooks[0].onFailure, "block", "the send gate fails closed");
   const send = new RegExp(`^(?:${hooks.PreToolUse[0].matcher})$`);
-  for (const name of ["mcp__plugin_agent-mail_agent-mail__send_message", "mcp__plugin_agent-mail_agent-mail__mailbox_publish", "mcp__agent-mail__send_message"]) assert.ok(send.test(name), name);
-  for (const name of ["mcp__plugin_agent-mail_agent-mail__fetch_inbox", "Bash", "mcp__other__send_message"]) assert.ok(!send.test(name), name);
+  // An entry of the user may still have the older server name, so the gate has to hold for both.
+  for (const server of ["agent-mail", "synth-agent-mail"]) {
+    for (const prefix of ["mcp__", "mcp__plugin_agent-mail_"]) {
+      for (const tool of ["send_message", "mailbox_publish"]) assert.ok(send.test(`${prefix}${server}__${tool}`), `${prefix}${server}__${tool}`);
+      assert.ok(!send.test(`${prefix}${server}__fetch_inbox`), `${prefix}${server}__fetch_inbox`);
+    }
+  }
+  for (const name of ["Bash", "mcp__other__send_message", "mcp__other-agent-mail__send_message", "mcp__plugin_other_agent-mail__send_message"]) assert.ok(!send.test(name), name);
   assert.equal(hooks.PostToolUse[0].matcher, hooks.PreToolUse[0].matcher);
 });
 

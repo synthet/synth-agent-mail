@@ -141,6 +141,8 @@ built in Rust, and the MCP server becomes a native CLI.
 - **The MCP server name stays `agent-mail`.** At cutover the `agent-mail` entry in each harness's MCP
   configuration is pointed at `agent-mail.exe` (`agent-mail --home <home> mcp ...`), so sessions keep the
   same tool names.
+  *Changed on 2026-12-27:* the server is now registered as `synth-agent-mail`, the name of its repository.
+  The programs `agent-mail` and `agent-maild` keep their names, and the send gate accepts both server names.
 
 ## Consequences
 

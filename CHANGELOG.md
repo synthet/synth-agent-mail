@@ -13,6 +13,10 @@ All notable changes to this project are recorded here.
 - `policy.json` `dispatch.claude_env_file` (optional, absolute path). If the file has an `ANTHROPIC_API_KEY` line, the tray's headless `claude` runs (the dispatch runner and the relay) get that key in their environment only, so automated runs bill the API key while interactive sessions stay on the logged-in account. The file is read on every run. With no file or no key, runs keep using the inherited environment, as before.
 - Turning dispatch on now asks first, on the dashboard and in the tray menu; turning it off is still one click. `POST /api/dispatch` refuses `{"enabled": true}` without `"confirm": true` (428). Each change is a line in `ledger.jsonl` with the source and the time, and the dashboard shows the last one ([details](docs/operations.md#the-dispatch-switch-rust-tray), #60).
 
+### Changed
+
+- The MCP server is now registered as `synth-agent-mail`, the name of its repository, in the plugin and in all examples. The programs `agent-mail` and `agent-maild` and the plugin itself keep their names. The plugin's send gate and ledger accept both server names, so an entry that is still called `agent-mail` stays covered. When you rename your own entry, also change permission rules and hook matchers that name its tools, from `mcp__agent-mail__…` to `mcp__synth-agent-mail__…`; with the plugin they start with `mcp__plugin_agent-mail_synth-agent-mail__`.
+
 ### Fixed
 
 - Rust `acknowledge_message` and `agent-mail ack --sender` take a trusted peer name as well as the full fingerprint, like `send_message`. A sender that is neither a trusted name nor a known fingerprint, or a name that several trusted peers share, gives an error that names it. Mail from a peer that is no longer trusted can still be acknowledged by fingerprint.

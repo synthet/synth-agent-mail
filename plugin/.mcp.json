@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agent-mail": {
+    "synth-agent-mail": {
       "command": "node",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/scripts/am.mjs",
